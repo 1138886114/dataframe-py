@@ -126,7 +126,7 @@ cdef str _coerce_text(object value):
     return str(value)
 
 
-cdef inline object _ensure_regex(object pattern not None):
+cdef inline object _ensure_regex(object pattern):
     """
     正则参数容错处理宏：
     1. 如果是字符串，自动编译为正则对象。
@@ -288,6 +288,7 @@ cdef class StringAccessor:
             df._replace(self.field, old_str, new_str)
         return df
 
+    @cython.always_allow_keywords(False)
     def regex_replace(self, object pattern not None, str rewrite):
         """就地正则替换"""
         pattern = _ensure_regex(pattern)
@@ -396,7 +397,7 @@ cdef class StringAccessor:
         self.df._replace_cross(self.field, dst_field, old_str, new_str)
         return self.df
 
-    def regex_replace_to(self, pattern, str rewrite, str target_field="text"):
+    def regex_replace_to(self, object pattern not None, str rewrite, str target_field="text"):
         """正则替换：本字段匹配 pattern 替换为 rewrite，写入 target_field（就地）
 
         例: df.text.regex_replace_to(re.compile(r'\d+'), '0', 'text_sep')
