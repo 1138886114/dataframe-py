@@ -126,7 +126,7 @@ cdef str _coerce_text(object value):
     return str(value)
 
 
-cdef inline object _ensure_regex(object pattern):
+cdef inline object _ensure_regex(object pattern not None):
     """
     正则参数容错处理宏：
     1. 如果是字符串，自动编译为正则对象。
@@ -266,7 +266,7 @@ cdef class StringAccessor:
         return self.df._df_regex(self.field, pattern)
 
     @cython.always_allow_keywords(False)
-    def contains_in_bbox(self, object pattern, int x0, int y0, int x1, int y1):
+    def contains_in_bbox(self, object pattern not None, int x0, int y0, int x1, int y1):
         """在指定坐标框内进行正则过滤，返回新 NDframe"""
         if x0 < 0: x0 = 0
         if y0 < 0: y0 = 0
@@ -288,14 +288,14 @@ cdef class StringAccessor:
             df._replace(self.field, old_str, new_str)
         return df
 
-    def regex_replace(self, object pattern, str rewrite):
+    def regex_replace(self, object pattern not None, str rewrite):
         """就地正则替换"""
         pattern = _ensure_regex(pattern)
         self.df._regex_replace(self.field, pattern, rewrite)
         return self.df
 
     @cython.always_allow_keywords(False)
-    def regex_extract(self, object pattern):
+    def regex_extract(self, object pattern not None):
         """正则提取，返回新 NDframe"""
         pattern = _ensure_regex(pattern)
         return self.df._df_regex_extract(self.field, pattern)
@@ -348,22 +348,22 @@ cdef class StringAccessor:
         return self.df._strlen_list(self.field)
 
     @cython.always_allow_keywords(False)
-    def is_in(self, object texts):
+    def is_in(self, object texts not None):
         """返回字段值在给定集合中的新 NDframe"""
         return self.df._df_is_in(self.field, texts)
 
     @cython.always_allow_keywords(False)
-    def not_in(self, object texts):
+    def not_in(self, object texts not None):
         """返回字段值不在给定集合中的新 NDframe"""
         return self.df._df_not_in(self.field, texts)
 
     @cython.always_allow_keywords(False)
-    def contains_any(self, object texts):
+    def contains_any(self, object texts not None):
         """检查字段值是否包含给定字符串集合中的任意一个"""
         return self.df._contains_any(self.field, texts)
 
     @cython.always_allow_keywords(False)
-    def regex_strlen_greater(self, object pattern, int n):
+    def regex_strlen_greater(self, object pattern not None, int n):
         """正则匹配 && 字符串长度 > n 的行 → 新 NDframe"""
         if n < 0:
             raise ValueError("n must be >= 0")
@@ -371,7 +371,7 @@ cdef class StringAccessor:
         return self.df._df_regex_strlen_cmp(self.field, pattern, n, OP_GREATER)
 
     @cython.always_allow_keywords(False)
-    def regex_strlen_less(self, object pattern, int n):
+    def regex_strlen_less(self, object pattern not None, int n):
         """正则匹配 && 字符串长度 < n 的行 → 新 NDframe"""
         if n < 1:
             raise ValueError("n must be > 0")
@@ -379,7 +379,7 @@ cdef class StringAccessor:
         return self.df._df_regex_strlen_cmp(self.field, pattern, n, OP_LESS)
 
     @cython.always_allow_keywords(False)
-    def regex_strlen_equal(self, object pattern, int n):
+    def regex_strlen_equal(self, object pattern not None, int n):
         """正则匹配 && 字符串长度 == n 的行 → 新 NDframe"""
         if n < 0:
             raise ValueError("n must be >= 0")
@@ -407,17 +407,17 @@ cdef class StringAccessor:
         return self.df
 
     @cython.always_allow_keywords(False)
-    def drop_regex(self, object pattern):
+    def drop_regex(self, object pattern not None):
         """就地删除匹配该正则的行，返回原 df"""
         pattern = _ensure_regex(pattern)
         return self.df._drop_in_regex(self.field, pattern)
 
     @cython.always_allow_keywords(False)
-    def idx_contains(self, object pattern):
+    def idx_contains(self, object pattern not None):
         pattern = _ensure_regex(pattern)
         return self.df._idx_regex(self.field, pattern)
 
-    def idx_contains_in_bbox(self, object pattern, int x0, int y0, int x1, int y1):
+    def idx_contains_in_bbox(self, object pattern not None, int x0, int y0, int x1, int y1):
         if x0 < 0: x0 = 0
         if x1 < 0: x1 = 0
         if y0 < 0: y0 = 0
@@ -446,19 +446,19 @@ cdef class StringAccessor:
             raise ValueError(f"invalid length: {n}")
         return self.df._idx_strlen_cmp(self.field, n, OP_EQUAL)
 
-    def idx_regex_strlen_greater(self, object pattern, int n):
+    def idx_regex_strlen_greater(self, object pattern not None, int n):
         if n < 0:
             raise ValueError(f"invalid length: {n}")
         pattern = _ensure_regex(pattern)
         return self.df._idx_regex_strlen_cmp(self.field, pattern, n, OP_GREATER)
 
-    def idx_regex_strlen_less(self, object pattern, int n):
+    def idx_regex_strlen_less(self, object pattern not None, int n):
         if n < 0:
             raise ValueError(f"invalid length: {n}")
         pattern = _ensure_regex(pattern)
         return self.df._idx_regex_strlen_cmp(self.field, pattern, n, OP_LESS)
 
-    def idx_regex_strlen_equal(self, object pattern, int n):
+    def idx_regex_strlen_equal(self, object pattern not None, int n):
         if n < 0:
             raise ValueError(f"invalid length: {n}")
         pattern = _ensure_regex(pattern)
