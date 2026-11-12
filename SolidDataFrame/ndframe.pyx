@@ -3717,95 +3717,231 @@ cdef class NDframe:
         if height_threshold < 0: height_threshold = 0
         return self._merge_line(width_threshold, height_threshold, sep)
 
-    # ========================================================
-    # 字符串精确切分坐标提取实现
-    # ========================================================
-    cdef list _get_str_coords(self, int field, str a):
-        cdef Py_ssize_t n = self.length
-        if n == 0 or not a:
-            return []
+    @cython.always_allow_keywords(False)
+    def filter_idx_greater(self, int idx_):
+        """返回行 idx > idx_ 的所有行构成的新 NDframe"""
+        return self._df_filter_by_int(FIELD_idx, idx_, 0, OP_GREATER)
 
-        cdef list src = self.text_list if field == FIELD_txt else self.text_sep_list
-        cdef RowC* rows = self.rows_c
-        cdef list res = []
-        cdef Py_ssize_t i, j, pos, start_search
-        cdef Py_ssize_t a_len = PyUnicode_GET_LENGTH(a)
-        cdef Py_ssize_t txt_len
-        cdef str txt
+    @cython.always_allow_keywords(False)
+    def filter_idx_less(self, int idx_):
+        """返回行 idx < idx_ 的所有行构成的新 NDframe"""
+        return self._df_filter_by_int(FIELD_idx, idx_, 0, OP_LESS)
+
+    def filter_idx_between(self, int idx_low, int idx_hight):
+        """返回行 idx 在 (idx_low, idx_hight) 开区间内的所有行构成的新 NDframe"""
+        if idx_low > idx_hight:
+            raise ValueError(f"idx_low({idx_low}) must be <= idx_hight({idx_hight})")
+        return self._df_filter_by_int(FIELD_idx, idx_low, idx_hight, OP_BETWEEN)
+
+
+    # ========================================================
+    # 1. 核心内联插值计算引擎（txt / sep 共享，0 冗余）
+    # ========================================================
+    cdef inline void _append_matched_coords(self, RowC* row, str txt, Py_ssize_t txt_len,
+                                           str a, Py_ssize_t a_len, list res,
+                                           int x0, int x1, bint check_x):
+        if txt_len == a_len:
+            if not check_x or (row.x0 >= x0 and row.x1 <= x1):
+                res.append((row.x0, row.y0, row.x1, row.y1))
+            return
+
+        cdef double row_w = <double>(row.x1 - row.x0)
+        if row_w <= 0:
+            row_w = <double>row.width
+
+        cdef bint is_ascii = (PyUnicode_KIND(txt) == PyUnicode_1BYTE_KIND)
         cdef double total_weight, prefix_weight, match_weight
-        cdef double row_w
+        cdef Py_ssize_t j, pos, start_search = 0
         cdef int sub_x0, sub_x1
-        cdef RowC* row
         cdef Py_UCS4 cp
 
-        for i in range(n):
-            txt = <str>src[i]
-            if not txt or a not in txt:
-                continue
-
-            txt_len = PyUnicode_GET_LENGTH(txt)
-            row = &rows[i]
-            row_w = <double>(row.x1 - row.x0)
-            if row_w <= 0:
-                row_w = <double>row.width
-
-            # 1. 统计整行文本的加权总宽度
+        if is_ascii:
+            total_weight = <double>txt_len
+        else:
             total_weight = 0.0
             for j in range(txt_len):
                 cp = PyUnicode_READ_CHAR(txt, j)
                 total_weight += _char_visual_weight(cp)
-
             if total_weight <= 0.0:
-                continue
+                return
 
-            # 2. 支持单行内包含一个或多个子串匹配
-            start_search = 0
-            while True:
-                pos = txt.find(a, start_search)
-                if pos == -1:
-                    break
+        while True:
+            pos = txt.find(a, start_search)
+            if pos == -1:
+                break
 
-                # 计算前缀权重
+            if is_ascii:
+                prefix_weight = <double>pos
+                match_weight = <double>a_len
+            else:
                 prefix_weight = 0.0
                 for j in range(pos):
                     cp = PyUnicode_READ_CHAR(txt, j)
                     prefix_weight += _char_visual_weight(cp)
 
-                # 计算子串自身的加权长度
                 match_weight = 0.0
                 for j in range(pos, pos + a_len):
                     cp = PyUnicode_READ_CHAR(txt, j)
                     match_weight += _char_visual_weight(cp)
 
-                # 行首贴靠判定
-                if pos == 0:
-                    sub_x0 = row.x0
-                else:
-                    sub_x0 = <int>(row.x0 + (prefix_weight / total_weight) * row_w + 0.5)
+            if pos == 0:
+                sub_x0 = row.x0
+            else:
+                sub_x0 = <int>(row.x0 + (prefix_weight / total_weight) * row_w + 0.5)
 
-                # 行尾贴靠判定
-                if pos + a_len == txt_len:
-                    sub_x1 = row.x1
-                else:
-                    sub_x1 = <int>(row.x0 + ((prefix_weight + match_weight) / total_weight) * row_w + 0.5)
+            if pos + a_len == txt_len:
+                sub_x1 = row.x1
+            else:
+                sub_x1 = <int>(row.x0 + ((prefix_weight + match_weight) / total_weight) * row_w + 0.5)
 
-                # 越界保护
-                if sub_x0 < row.x0: sub_x0 = row.x0
-                if sub_x1 > row.x1: sub_x1 = row.x1
-                if sub_x0 > sub_x1: sub_x0 = sub_x1
+            if sub_x0 < row.x0: sub_x0 = row.x0
+            if sub_x1 > row.x1: sub_x1 = row.x1
+            if sub_x0 > sub_x1: sub_x0 = sub_x1
 
+            if not check_x or (sub_x0 >= x0 and sub_x1 <= x1):
                 res.append((sub_x0, row.y0, sub_x1, row.y1))
-                start_search = pos + a_len
 
+            start_search = pos + a_len
+
+
+    cdef list _search_coords_all(self, list src, str a):
+        cdef Py_ssize_t n = self.length
+        if n == 0 or not a: return []
+        cdef RowC* rows = self.rows_c
+        cdef list res = []
+        cdef Py_ssize_t i, txt_len, a_len = PyUnicode_GET_LENGTH(a)
+        cdef str txt
+
+        for i in range(n):
+            txt = <str>PyList_GET_ITEM(src, i)
+            txt_len = PyUnicode_GET_LENGTH(txt)
+            if txt_len < a_len or a not in txt:
+                continue
+            self._append_matched_coords(&rows[i], txt, txt_len, a, a_len, res, 0, 0, False)
         return res
 
+    cdef list _search_coords_y(self, list src, str a, int y0, int y1):
+        cdef Py_ssize_t n = self.length
+        if n == 0 or not a: return []
+        cdef RowC* rows = self.rows_c
+        cdef list res = []
+        cdef Py_ssize_t i, txt_len, a_len = PyUnicode_GET_LENGTH(a)
+        cdef str txt
+        cdef RowC* row
 
-    @cython.always_allow_keywords(False)
-    def get_txt_coords(self, str a):
-        """遍历搜索 text_list 含有子字符串 a 的行的精确坐标列表: list[(x0, y0, x1, y1)]"""
-        return self._get_str_coords(FIELD_txt, a)
+        for i in range(n):
+            row = &rows[i]
+            if row.y0 < y0 or row.y1 > y1:
+                continue
+            txt = <str>PyList_GET_ITEM(src, i)
+            txt_len = PyUnicode_GET_LENGTH(txt)
+            if txt_len < a_len or a not in txt:
+                continue
+            self._append_matched_coords(row, txt, txt_len, a, a_len, res, 0, 0, False)
+        return res
 
-    @cython.always_allow_keywords(False)
+    cdef list _search_coords_x(self, list src, str a, int x0, int x1):
+        cdef Py_ssize_t n = self.length
+        if n == 0 or not a: return []
+        cdef RowC* rows = self.rows_c
+        cdef list res = []
+        cdef Py_ssize_t i, txt_len, a_len = PyUnicode_GET_LENGTH(a)
+        cdef str txt
+        cdef RowC* row
+
+        for i in range(n):
+            row = &rows[i]
+            if row.x1 < x0 or row.x0 > x1:
+                continue
+            txt = <str>PyList_GET_ITEM(src, i)
+            txt_len = PyUnicode_GET_LENGTH(txt)
+            if txt_len < a_len or a not in txt:
+                continue
+            self._append_matched_coords(row, txt, txt_len, a, a_len, res, x0, x1, True)
+        return res
+
+    cdef list _search_coords_bbox(self, list src, str a, int x0, int y0, int x1, int y1):
+        cdef Py_ssize_t n = self.length
+        if n == 0 or not a: return []
+        cdef RowC* rows = self.rows_c
+        cdef list res = []
+        cdef Py_ssize_t i, txt_len, a_len = PyUnicode_GET_LENGTH(a)
+        cdef str txt
+        cdef RowC* row
+
+        for i in range(n):
+            row = &rows[i]
+            if row.y0 < y0 or row.y1 > y1 or row.x1 < x0 or row.x0 > x1:
+                continue
+            txt = <str>PyList_GET_ITEM(src, i)
+            txt_len = PyUnicode_GET_LENGTH(txt)
+            if txt_len < a_len or a not in txt:
+                continue
+            self._append_matched_coords(row, txt, txt_len, a, a_len, res, x0, x1, True)
+        return res
+
+    # ========================================================
+    # 3. get_sep_coords 系列公共 API (针对 text_sep_list)
+    # ========================================================
     def get_sep_coords(self, str a):
-        """遍历搜索 text_sep_list 含有子字符串 a 的行的精确坐标列表: list[(x0, y0, x1, y1)]"""
-        return self._get_str_coords(FIELD_sep, a)
+        """遍历 text_sep_list 搜索子字符串 a 的精确坐标列表: list[(x0, y0, x1, y1)]"""
+        return self._search_coords_all(self.text_sep_list, a)
+
+    def get_sep_coords_limit_y0y1(self, str a, int y0, int y1):
+        """仅在指定垂直范围 [y0, y1] 内搜索 text_sep_list 中子字符串 a 的精确坐标列表"""
+        if y0 < 0: y0 = 0
+        if y1 < 0: y1 = 0
+        if y0 > y1:
+            raise ValueError(f"Invalid y-range: y0({y0}) > y1({y1})")
+        return self._search_coords_y(self.text_sep_list, a, y0, y1)
+
+    def get_sep_coords_limit_x0x1(self, str a, int x0, int x1):
+        """仅在指定水平范围 [x0, x1] 内搜索 text_sep_list 中子字符串 a 的精确坐标列表"""
+        if x0 < 0: x0 = 0
+        if x1 < 0: x1 = 0
+        if x0 > x1:
+            raise ValueError(f"Invalid x-range: x0({x0}) > x1({x1})")
+        return self._search_coords_x(self.text_sep_list, a, x0, x1)
+
+    def get_sep_coords_limit_bbox(self, str a, int x0, int y0, int x1, int y1):
+        """仅在指定矩形框 [x0, y0, x1, y1] 内搜索 text_sep_list 中子字符串 a 的精确坐标列表"""
+        if x0 < 0: x0 = 0
+        if y0 < 0: y0 = 0
+        if x1 < 0: x1 = 0
+        if y1 < 0: y1 = 0
+        if x0 > x1 or y0 > y1:
+            raise ValueError(f"Invalid boundary: x0({x0}) > x1({x1}) or y0({y0}) > y1({y1})")
+        return self._search_coords_bbox(self.text_sep_list, a, x0, y0, x1, y1)
+
+    def get_txt_coords(self, str a):
+        """遍历 text_list 搜索子字符串 a 的精确坐标列表: list[(x0, y0, x1, y1)]"""
+        return self._search_coords_all(self.text_list, a)
+
+    def get_txt_coords_limit_y0y1(self, str a, int y0, int y1):
+        """仅在指定垂直范围 [y0, y1] 内搜索 text_list 中子字符串 a 的精确坐标列表"""
+        if y0 < 0: y0 = 0
+        if y1 < 0: y1 = 0
+        if y0 > y1:
+            raise ValueError(f"Invalid y-range: y0({y0}) > y1({y1})")
+        return self._search_coords_y(self.text_list, a, y0, y1)
+
+    def get_txt_coords_limit_x0x1(self, str a, int x0, int x1):
+        """仅在指定水平范围 [x0, x1] 内搜索 text_list 中子字符串 a 的精确坐标列表"""
+        if x0 < 0: x0 = 0
+        if x1 < 0: x1 = 0
+        if x0 > x1:
+            raise ValueError(f"Invalid x-range: x0({x0}) > x1({x1})")
+        return self._search_coords_x(self.text_list, a, x0, x1)
+
+    def get_txt_coords_limit_bbox(self, str a, int x0, int y0, int x1, int y1):
+        """仅在指定矩形框 [x0, y0, x1, y1] 内搜索 text_list 中子字符串 a 的精确坐标列表"""
+        if x0 < 0: x0 = 0
+        if y0 < 0: y0 = 0
+        if x1 < 0: x1 = 0
+        if y1 < 0: y1 = 0
+        if x0 > x1 or y0 > y1:
+            raise ValueError(f"Invalid boundary: x0({x0}) > x1({x1}) or y0({y0}) > y1({y1})")
+        return self._search_coords_bbox(self.text_list, a, x0, y0, x1, y1)
+
+    def get_coords(self, str a):
+        return self._search_coords_all(self.text_list, a)
