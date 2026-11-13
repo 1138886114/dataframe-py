@@ -14,6 +14,9 @@ class NDframe:
     def __init__(self, capacity: int = 8) -> None:
         """初始化 NDframe，预分配 capacity 行空间
 
+        实际由 pyx 的 __cinit__ 实现：capacity < 1 时自动置 1，
+        超过内部 MAX_CAPACITY 时抛 MemoryError。
+
         示例::
 
             df = NDframe(32)
@@ -90,8 +93,10 @@ class NDframe:
         """
 
     @property
-    def data(self) -> Optional[List[Dict[str, Any]]]:
+    def data(self) -> List[Dict[str, Any]]:
         """返回所有行的 dict 列表，供调试器/IDE 查看数据
+
+        等价于 to_list()，空 NDframe 返回 []（不是 None）。
 
         示例::
 
@@ -100,17 +105,18 @@ class NDframe:
         """
 
     # ── 运算符 (+ / - / &) ──
-    def __add__(self, other: 'NDframe') -> 'NDframe':
+    def __add__(self, other: 'NDframe', /) -> 'NDframe':
         """拼接：df_a + df_b 按行顺序拼接两个 NDframe，返回新 NDframe
 
         操作数必须是 NDframe；其他类型返回 NotImplemented（调用方表现为 TypeError）。
+        这是本库唯一的行拼接入口（pyx 中无 concat 静态方法）。
 
         示例::
 
             merged = df_a + df_b
         """
 
-    def __sub__(self, other: Union['NDframe', int, List[int], Tuple[int, ...], Set[int]]) -> 'NDframe':
+    def __sub__(self, other: Union['NDframe', int, List[int], Tuple[int, ...], Set[int]], /) -> 'NDframe':
         """差集：从 self 中排除 other 指定的行，返回新 NDframe
 
         other 支持 NDframe / 单个 idx(int) / idx 集合(list、tuple、set)。
@@ -122,7 +128,7 @@ class NDframe:
             rest = df - 3             # 按单个 idx 剔除
         """
 
-    def __and__(self, other: Union['NDframe', int, List[int], Tuple[int, ...], Set[int]]) -> 'NDframe':
+    def __and__(self, other: Union['NDframe', int, List[int], Tuple[int, ...], Set[int]], /) -> 'NDframe':
         """交集：按 row.idx 匹配取共有行，保持 self 的原有顺序，返回新 NDframe
 
         other 支持 NDframe / 单个 idx(int) / idx 集合(list、tuple、set)。
@@ -134,7 +140,7 @@ class NDframe:
             common = df & 2
         """
 
-    def __getitem__(self, key: Union[int, slice]) -> Union[Dict[str, Any], 'NDframe']:
+    def __getitem__(self, key: Union[int, slice], /) -> Union[Dict[str, Any], 'NDframe']:
         """支持 df[3] 返回行字典，df[1:5] 返回切片 NDframe
 
         示例::
@@ -197,8 +203,8 @@ class NDframe:
             df.append(0, 10, 20, 100, 50, 90, 30, 1, 0, "hello")
         """
 
-    def to_list(self) -> Optional[List[Dict[str, Any]]]:
-        """转换为 dict 列表，空 NDframe 返回 None
+    def to_list(self) -> List[Dict[str, Any]]:
+        """转换为 dict 列表，空 NDframe 返回 []
 
         示例::
 
@@ -257,6 +263,8 @@ class NDframe:
     def bbox(self, n: int = 0) -> tuple:
         """返回第 n 行的边界框 (x0, y0, x1, y1)
 
+        n 支持负索引（-1 表示最后一行），默认 n=0；越界抛 IndexError。
+
         示例::
 
             x0, y0, x1, y1 = df.bbox(2)
@@ -278,16 +286,8 @@ class NDframe:
             cx, cy = df.centroid_line(-1)
         """
 
-    # ── 静态/类方法 ──
-    @staticmethod
-    def concat(df1: 'NDframe', df2: 'NDframe') -> 'NDframe':
-        """拼接两个 NDframe，返回新 NDframe
-
-        示例::
-
-            result = NDframe.concat(df_a, df_b)
-        """
-
+    # ── 类方法 ──
+    # 注意：pyx 中不存在 NDframe.concat 静态方法，拼接请用 df_a + df_b（对应 __add__）。
     @classmethod
     def from_dict(cls, data: Dict[str, List[Any]]) -> 'NDframe':
         """从字典创建 NDframe
@@ -323,7 +323,7 @@ class NDframe:
         """
 
     # ── 索引 → NDframe / 就地删除 ──
-    def df_from_idx(self, indices: List[int]) -> 'NDframe':
+    def df_from_idx(self, indices: List[int], /) -> 'NDframe':
         """根据索引列表提取新 NDframe
 
         示例::
@@ -331,7 +331,7 @@ class NDframe:
             sub = df.df_from_idx([0, 2, 4])
         """
 
-    def drop_by_idx(self, indices: List[int]) -> 'NDframe':
+    def drop_by_idx(self, indices: List[int], /) -> 'NDframe':
         """就地删除指定索引的行，返回原 df
 
         示例::
@@ -371,10 +371,10 @@ class NDframe:
         """
 
     # ── idx 过滤 (返回新 NDframe) ──
-    def filter_idx_greater(self, idx_: int) -> 'NDframe':
+    def filter_idx_greater(self, idx_: int, /) -> 'NDframe':
         """返回 idx > idx_ 的所有行构成的新 NDframe"""
 
-    def filter_idx_less(self, idx_: int) -> 'NDframe':
+    def filter_idx_less(self, idx_: int, /) -> 'NDframe':
         """返回 idx < idx_ 的所有行构成的新 NDframe"""
 
     def filter_idx_between(self, idx_low: int, idx_hight: int) -> 'NDframe':
@@ -418,7 +418,7 @@ class NDframe:
             df.reset_index()
         """
 
-    def add_y0y1(self, offset: int) -> 'NDframe':
+    def add_y0y1(self, offset: int, /) -> 'NDframe':
         """y0 和 y1 同步增加 offset（就地）
 
         示例::
@@ -450,7 +450,7 @@ class NDframe:
         """如果 cond_field < threshold，则 y0/y1 += offset（就地）"""
 
     # ── 删除 ──
-    def drop(self, index: int) -> 'NDframe':
+    def drop(self, index: int, /) -> 'NDframe':
         """就地删除单行，返回 self
 
         示例::
@@ -466,7 +466,7 @@ class NDframe:
             df.drop_in_bbox(0, 0, 200, 300)
         """
 
-    def df_drop(self, index: int) -> 'NDframe':
+    def df_drop(self, index: int, /) -> 'NDframe':
         """返回不含 index 行的新 NDframe
 
         示例::
@@ -474,7 +474,7 @@ class NDframe:
             df2 = df.df_drop(1)
         """
 
-    def df_drops(self, indices: List[int]) -> 'NDframe':
+    def df_drops(self, indices: List[int], /) -> 'NDframe':
         """返回不含指定索引行的新 NDframe
 
         示例::
@@ -492,7 +492,11 @@ class NDframe:
         """
 
     # ── 子串精确坐标 ──
-    def get_txt_coords(self, a: str) -> List[Tuple[int, int, int, int]]:
+    # 以下 9 个 API 在 pyx 中均为 `str a not None` 且仅接受位置参数：
+    #   · a 为 None / 非 str 时抛 TypeError，a == "" 返回 []；
+    #   · 返回 [(x0, y0, x1, y1)]，按字符视觉权重（半角 1 / 全角 2）在行内插值；
+    #   · 同一行内支持非重叠多次命中，y 坐标沿用整行 bbox。
+    def get_txt_coords(self, a: str, /) -> List[Tuple[int, int, int, int]]:
         """遍历 text 字段，返回子串 a 的精确坐标列表 [(x0, y0, x1, y1)]
 
         示例::
@@ -500,7 +504,7 @@ class NDframe:
             coords = df.get_txt_coords("发票")
         """
 
-    def get_txt_coords_limit_y0y1(self, a: str, y0: int, y1: int) -> List[Tuple[int, int, int, int]]:
+    def get_txt_coords_limit_y0y1(self, a: str, y0: int, y1: int, /) -> List[Tuple[int, int, int, int]]:
         """仅保留整行 bbox 在垂直闭区间 [y0, y1] 内的命中结果
 
         整行需满足 row.y0 >= y0 且 row.y1 <= y1；y0 > y1 抛 ValueError。
@@ -510,7 +514,7 @@ class NDframe:
             coords = df.get_txt_coords_limit_y0y1("发票", 0, 100)
         """
 
-    def get_txt_coords_limit_x0x1(self, a: str, x0: int, x1: int) -> List[Tuple[int, int, int, int]]:
+    def get_txt_coords_limit_x0x1(self, a: str, x0: int, x1: int, /) -> List[Tuple[int, int, int, int]]:
         """仅保留插值后的子串坐标落在水平闭区间 [x0, x1] 内的命中结果
 
         判定对象是子串坐标(sub_x0 >= x0 且 sub_x1 <= x1)，不是整行 bbox；
@@ -521,7 +525,7 @@ class NDframe:
             coords = df.get_txt_coords_limit_x0x1("发票", 0, 500)
         """
 
-    def get_txt_coords_limit_bbox(self, a: str, x0: int, y0: int, x1: int, y1: int) -> List[Tuple[int, int, int, int]]:
+    def get_txt_coords_limit_bbox(self, a: str, x0: int, y0: int, x1: int, y1: int, /) -> List[Tuple[int, int, int, int]]:
         """仅保留落在矩形框 [x0, y0, x1, y1] 内的命中结果
 
         垂直方向按整行包含判定，水平方向按子串坐标包含判定；
@@ -532,7 +536,7 @@ class NDframe:
             coords = df.get_txt_coords_limit_bbox("发票", 0, 0, 500, 100)
         """
 
-    def get_sep_coords(self, a: str) -> List[Tuple[int, int, int, int]]:
+    def get_sep_coords(self, a: str, /) -> List[Tuple[int, int, int, int]]:
         """遍历 text_sep 字段，返回子串 a 的精确坐标列表 [(x0, y0, x1, y1)]
 
         示例::
@@ -540,7 +544,7 @@ class NDframe:
             coords = df.get_sep_coords(" ")
         """
 
-    def get_sep_coords_limit_y0y1(self, a: str, y0: int, y1: int) -> List[Tuple[int, int, int, int]]:
+    def get_sep_coords_limit_y0y1(self, a: str, y0: int, y1: int, /) -> List[Tuple[int, int, int, int]]:
         """get_sep_coords 的垂直区间 [y0, y1] 限定版，语义同 get_txt_coords_limit_y0y1
 
         示例::
@@ -548,7 +552,7 @@ class NDframe:
             coords = df.get_sep_coords_limit_y0y1(" ", 0, 100)
         """
 
-    def get_sep_coords_limit_x0x1(self, a: str, x0: int, x1: int) -> List[Tuple[int, int, int, int]]:
+    def get_sep_coords_limit_x0x1(self, a: str, x0: int, x1: int, /) -> List[Tuple[int, int, int, int]]:
         """get_sep_coords 的水平区间 [x0, x1] 限定版，语义同 get_txt_coords_limit_x0x1
 
         示例::
@@ -556,7 +560,7 @@ class NDframe:
             coords = df.get_sep_coords_limit_x0x1(" ", 0, 500)
         """
 
-    def get_sep_coords_limit_bbox(self, a: str, x0: int, y0: int, x1: int, y1: int) -> List[Tuple[int, int, int, int]]:
+    def get_sep_coords_limit_bbox(self, a: str, x0: int, y0: int, x1: int, y1: int, /) -> List[Tuple[int, int, int, int]]:
         """get_sep_coords 的矩形框 [x0, y0, x1, y1] 限定版，语义同 get_txt_coords_limit_bbox
 
         示例::
@@ -564,7 +568,7 @@ class NDframe:
             coords = df.get_sep_coords_limit_bbox(" ", 0, 0, 500, 100)
         """
 
-    def get_coords(self, a: str) -> List[Tuple[int, int, int, int]]:
+    def get_coords(self, a: str, /) -> List[Tuple[int, int, int, int]]:
         """get_txt_coords 的兼容别名，等价于 df.get_txt_coords(a)"""
 
 
@@ -600,7 +604,7 @@ class StringAccessor:
             df.text.slice(0, 3)  # 每行前 3 字符
         """
 
-    def count(self, sub: str) -> int:
+    def count(self, sub: str, /) -> int:
         """统计子串在所有行中的出现总次数
 
         示例::
@@ -608,7 +612,7 @@ class StringAccessor:
             n = df.text.count("abc")
         """
 
-    def startswith(self, prefix: str) -> NDframe:
+    def startswith(self, prefix: str, /) -> NDframe:
         """返回以 prefix 开头的行构成的新 NDframe
 
         示例::
@@ -616,7 +620,7 @@ class StringAccessor:
             sub = df.text.startswith("http")
         """
 
-    def endswith(self, suffix: str) -> NDframe:
+    def endswith(self, suffix: str, /) -> NDframe:
         """返回以 suffix 结尾的行构成的新 NDframe
 
         示例::
@@ -755,7 +759,7 @@ class StringAccessor:
             df.text.keep_numeric_punct()
         """
 
-    def contains(self, pattern: Union[str, Pattern[str]]) -> NDframe:
+    def contains(self, pattern: Union[str, Pattern[str]], /) -> NDframe:
         """正则匹配过滤，返回匹配行构成的新 NDframe
         支持字符串自动编译为正则
 
@@ -789,7 +793,7 @@ class StringAccessor:
             df.text.regex_replace(r"\\d+", "0")
         """
 
-    def regex_extract(self, pattern: Union[str, Pattern[str]]) -> NDframe:
+    def regex_extract(self, pattern: Union[str, Pattern[str]], /) -> NDframe:
         """正则提取第一个捕获组，返回新 NDframe，结果写入当前字段
 
         示例::
@@ -805,7 +809,7 @@ class StringAccessor:
             text = df.text.join("\\n")
         """
 
-    def strlen_greater(self, n: int) -> NDframe:
+    def strlen_greater(self, n: int, /) -> NDframe:
         """返回字符串长度 > n 的行构成的新 NDframe
 
         示例::
@@ -813,10 +817,10 @@ class StringAccessor:
             sub = df.text.strlen_greater(5)
         """
 
-    def strlen_less(self, n: int) -> NDframe:
+    def strlen_less(self, n: int, /) -> NDframe:
         """返回字符串长度 < n 的行构成的新 NDframe"""
 
-    def strlen_equal(self, n: int) -> NDframe:
+    def strlen_equal(self, n: int, /) -> NDframe:
         """返回字符串长度 == n 的行构成的新 NDframe
 
         示例::
@@ -844,7 +848,7 @@ class StringAccessor:
             lengths = df.text.len()
         """
 
-    def is_in(self, texts: List[str]) -> NDframe:
+    def is_in(self, texts: List[str], /) -> NDframe:
         """返回字段值在给定集合中的行构成的新 NDframe
 
         示例::
@@ -852,7 +856,7 @@ class StringAccessor:
             sub = df.text.is_in(["yes", "no"])
         """
 
-    def not_in(self, texts: List[str]) -> NDframe:
+    def not_in(self, texts: List[str], /) -> NDframe:
         """返回字段值不在给定集合中的行构成的新 NDframe
 
         示例::
@@ -860,7 +864,7 @@ class StringAccessor:
             sub = df.text.not_in(["ignore", "skip"])
         """
 
-    def contains_any(self, texts: List[str]) -> bool:
+    def contains_any(self, texts: List[str], /) -> bool:
         """检查字段值是否包含给定字符串集合中的任意一个（子串匹配）
 
         示例::
@@ -907,7 +911,7 @@ class StringAccessor:
         """
 
     # ── 就地正则删除与索引查询 ──
-    def drop_regex(self, pattern: Union[str, Pattern[str]]) -> NDframe:
+    def drop_regex(self, pattern: Union[str, Pattern[str]], /) -> NDframe:
         """就地删除匹配该正则的行，返回原 DF
 
         示例::
@@ -915,7 +919,7 @@ class StringAccessor:
             df.text.drop_regex(r"^$")
         """
 
-    def idx_contains(self, pattern: Union[str, Pattern[str]]) -> List[int]:
+    def idx_contains(self, pattern: Union[str, Pattern[str]], /) -> List[int]:
         """返回匹配该正则的行索引列表
 
         示例::
@@ -931,7 +935,7 @@ class StringAccessor:
             ids = df.text.idx_contains_in_bbox(r"hello", 0, 0, 500, 800)
         """
 
-    def idx_strlen_greater(self, n: int) -> List[int]:
+    def idx_strlen_greater(self, n: int, /) -> List[int]:
         """返回字符串长度 > n 的行索引列表
 
         示例::
@@ -939,10 +943,10 @@ class StringAccessor:
             ids = df.text.idx_strlen_greater(10)
         """
 
-    def idx_strlen_less(self, n: int) -> List[int]:
+    def idx_strlen_less(self, n: int, /) -> List[int]:
         """返回字符串长度 < n 的行索引列表"""
 
-    def idx_strlen_equal(self, n: int) -> List[int]:
+    def idx_strlen_equal(self, n: int, /) -> List[int]:
         """返回字符串长度 == n 的行索引列表
 
         示例::
@@ -1059,7 +1063,7 @@ class NumericAccessor:
             first = df.x0.values(0)
         """
 
-    def greater(self, value: int) -> NDframe:
+    def greater(self, value: int, /) -> NDframe:
         """返回该字段值 > value 的行构成的新 NDframe
 
         示例::
@@ -1067,7 +1071,7 @@ class NumericAccessor:
             sub = df.height.greater(50)
         """
 
-    def less(self, value: int) -> NDframe:
+    def less(self, value: int, /) -> NDframe:
         """返回该字段值 < value 的行构成的新 NDframe"""
 
     def between(self, lo: int, hi: int) -> NDframe:
@@ -1078,7 +1082,7 @@ class NumericAccessor:
             sub = df.x0.between(100, 500)
         """
 
-    def add(self, value: int) -> NDframe:
+    def add(self, value: int, /) -> NDframe:
         """就地加值操作，每个元素 +value，返回原 NDframe
 
         示例::
@@ -1086,7 +1090,7 @@ class NumericAccessor:
             df.x0.add(10)
         """
 
-    def sub(self, value: int) -> NDframe:
+    def sub(self, value: int, /) -> NDframe:
         """就地减值操作，每个元素 -value（不低于 0），返回原 NDframe
 
         示例::
@@ -1102,7 +1106,7 @@ class NumericAccessor:
             df.height.sort(descending=True)
         """
 
-    def idx_greater(self, value: int) -> List[int]:
+    def idx_greater(self, value: int, /) -> List[int]:
         """返回该字段值 > value 的行索引列表
 
         示例::
@@ -1110,10 +1114,10 @@ class NumericAccessor:
             ids = df.height.idx_greater(50)
         """
 
-    def idx_less(self, value: int) -> List[int]:
+    def idx_less(self, value: int, /) -> List[int]:
         """返回该字段值 < value 的行索引列表"""
 
-    def idx_equal(self, value: int) -> List[int]:
+    def idx_equal(self, value: int, /) -> List[int]:
         """返回该字段值 == value 的行索引列表
 
         示例::

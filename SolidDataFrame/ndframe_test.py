@@ -2,7 +2,8 @@
 """
 ndframe 完整功能测试套件
 构建: python3 -c "from setuptools import setup; from Cython.Build import cythonize; setup(ext_modules=cythonize('ndframe.pyx', language_level=3))" build_ext --build-lib=build
-用法: python ndframe_test.py
+用法: python ndframe_test.py             # 全量功能 + 性能 + 坐标 API 基准
+      python ndframe_test.py --bench    # 仅运行第 103 节坐标 API 基准
 """
 import sys, os, json, re, math, random, time
 from typing import List, Tuple, Optional
@@ -639,12 +640,17 @@ def test_drop_operations(df: NDframe, rows: List[ParsedRow]):
 
 def test_copy_head_tail(df: NDframe, rows: List[ParsedRow]):
     section("21. copy / head / tail")
-    check("head(3) len", len(df.head(3)), 3)
-    check("tail(3) len", len(df.tail(3)), 3)
-    head1 = df.head(1)
-    check("head(1)[0] text", head1[0]["text"], rows[0]["text"])
-    tail1 = df.tail(1)
-    check("tail(1)[0] text", tail1[0]["text"], rows[-1]["text"])
+    # pyx 中 head()/tail() 固定返回 10 行且不接受参数，参数化取行改用切片
+    check("head() 默认 10 行", len(df.head()), min(10, len(df)))
+    check("tail() 默认 10 行", len(df.tail()), min(10, len(df)))
+    check("head() 首行与源表一致", df.head()[0]["text"], rows[0]["text"])
+    check("tail() 末行与源表一致", df.tail()[-1]["text"], rows[-1]["text"])
+    check("df[0:3] len", len(df[0:3]), 3)
+    check("df[-3:] len", len(df[-3:]), 3)
+    head1 = df[0:1]
+    check("df[0:1][0] text", head1[0]["text"], rows[0]["text"])
+    tail1 = df[len(df) - 1:]
+    check("df[-1:][0] text", tail1[0]["text"], rows[-1]["text"])
 
     df_copy = df.copy()
     df_copy.x0.add(1000)
@@ -696,11 +702,11 @@ def test_misc_operations(df: NDframe, rows: List[ParsedRow]):
     df_ay.add_y0y1(10)
     check("add_y0y1 y0", list(df_ay.y0.values()), [v + 10 for v in orig_y0])
 
-    # concat
-    df_cat = NDframe.concat(df, df.head(2))
-    check("concat len", len(df_cat), len(rows) + 2)
-    check("concat[0] text", df_cat[0]["text"], df[0]["text"])
-    check("concat[-1] text", df_cat[-1]["text"], df.head(2)[-1]["text"])
+    # 拼接：pyx 无 NDframe.concat 静态方法，等价实现为 __add__ (+)
+    df_cat = df + df[0:2]
+    check("__add__ 拼接 len", len(df_cat), len(rows) + 2)
+    check("__add__ 拼接[0] text", df_cat[0]["text"], df[0]["text"])
+    check("__add__ 拼接[-1] text", df_cat[-1]["text"], df[0:2][-1]["text"])
 
     # from_dict
     fd = NDframe.from_dict({
@@ -885,8 +891,10 @@ def test_small_df_suite():
     check("y0.sort desc", list(df_s2.y0.values()), [100, 80, 40, 20, 5])
 
     subsection("索引 / 切片 / 复制")
-    check("head(2)", len(df.head(2)), 2)
-    check("tail(2)", len(df.tail(2)), 2)
+    check("df[0:2] len", len(df[0:2]), 2)
+    check("df[-2:] len", len(df[-2:]), 2)
+    check("head() 固定 10 行 (小表截断)", len(df.head()), len(df))
+    check("tail() 固定 10 行 (小表截断)", len(df.tail()), len(df))
     check("df[0]['text']", df[0]["text"], "hello world 你好世界")
     check("df[-1]['text']", df[-1]["text"], "another one 这一个")
     check("df[1:3] len", len(df[1:3]), 2)
@@ -936,8 +944,8 @@ def test_small_df_suite():
                             "x1": [1, 2], "y1": [1, 2], "width": [1, 2], "height": [1, 2]})
     check("from_dict", len(fd), 2)
 
-    # concat
-    check("concat", len(NDframe.concat(df, df.head(2))), 7)
+    # 拼接（__add__）
+    check("__add__ 拼接", len(df + df[0:2]), 7)
 
     # pop_back
     df_pb = df.copy()
@@ -1105,13 +1113,25 @@ def test_coords_apis():
     check("get_sep_coords('')", df.get_sep_coords(""), [])
     check("get_txt_coords 未命中", df.get_txt_coords("不存在的串"), [])
     check("get_sep_coords 未命中", df.get_sep_coords("不存在的串"), [])
-    # Cython 的 `str a` 参数默认允许 None（not None 才禁止），此处被 `not a` 视作空串
-    check("get_txt_coords(None) 按空串处理", df.get_txt_coords(None), [])
-    try:
-        df.get_txt_coords(123)
-        check("get_txt_coords(123) raises TypeError", False, True)
-    except TypeError:
-        check("get_txt_coords(123) raises TypeError", True, True)
+    # pyx 中 9 个坐标 API 均声明为 `str a not None`：None / 非 str 一律 TypeError
+    type_calls = [
+        ("get_txt_coords", lambda v: df.get_txt_coords(v)),
+        ("get_txt_coords_limit_y0y1", lambda v: df.get_txt_coords_limit_y0y1(v, 0, 20)),
+        ("get_txt_coords_limit_x0x1", lambda v: df.get_txt_coords_limit_x0x1(v, 0, 400)),
+        ("get_txt_coords_limit_bbox", lambda v: df.get_txt_coords_limit_bbox(v, 0, 0, 400, 320)),
+        ("get_sep_coords", lambda v: df.get_sep_coords(v)),
+        ("get_sep_coords_limit_y0y1", lambda v: df.get_sep_coords_limit_y0y1(v, 0, 20)),
+        ("get_sep_coords_limit_x0x1", lambda v: df.get_sep_coords_limit_x0x1(v, 0, 400)),
+        ("get_sep_coords_limit_bbox", lambda v: df.get_sep_coords_limit_bbox(v, 0, 0, 400, 320)),
+        ("get_coords", lambda v: df.get_coords(v)),
+    ]
+    for api_name, call in type_calls:
+        for bad in (None, 123, b"AB", 1.5):
+            try:
+                call(bad)
+                check(f"{api_name}({bad!r}) raises TypeError", False, True)
+            except TypeError:
+                check(f"{api_name}({bad!r}) raises TypeError", True, True)
 
     empty = NDframe()
     empty_calls = [
@@ -1363,11 +1383,11 @@ def test_performance_medium():
     dt = time.perf_counter() - t0
     print(f"   filter_in_bbox: {dt*1000:.2f} ms")
 
-    subsection("concat")
+    subsection("拼接 (__add__)")
     t0 = time.perf_counter()
-    _ = NDframe.concat(df, df)
+    _ = df + df
     dt = time.perf_counter() - t0
-    print(f"   concat(self, self): {dt*1000:.2f} ms")
+    print(f"   df + df: {dt*1000:.2f} ms")
 
     subsection("from_dict")
     d = {
@@ -1445,6 +1465,147 @@ def test_performance_large():
 
 
 # ════════════════════════════════════════════════════════════════
+# 103. 基准测试 — 子串精确坐标 API (8 APIs × 3 规模)
+# ════════════════════════════════════════════════════════════════
+
+COORD_BENCH_SIZES = (1000, 10000, 100000)
+COORD_BENCH_NEEDLE = "ab"
+COORD_BENCH_XR = (100, 700)
+COORD_BENCH_YR = (100, 400)
+
+
+def _build_coords_bench_df(n: int, seed: int = 20261113):
+    """构造坐标基准数据集（ASCII / 中文 / 全角混合），返回 (df, rows)
+
+    rows 元素格式与 COORD_ROWS 一致，可直接交给 ref_coords 作纯 Python 对照。
+    text_sep 按 4 字符分组模拟分词结果，使多字符 needle 在两个字段都有命中。
+    """
+    rng = random.Random(seed)
+    alphabet = list("aabbccddeABC 12") + list("发票号码中文—…")
+    rows = []
+    df = NDframe(n)
+    for i in range(n):
+        txt = "".join(rng.choice(alphabet) for _ in range(rng.randint(8, 24)))
+        sep = " ".join(txt[j:j + 4] for j in range(0, len(txt), 4))
+        x0, y0 = rng.randint(0, 800), rng.randint(0, 600)
+        x1, y1 = x0 + rng.randint(20, 240), y0 + rng.randint(10, 40)
+        w, h = x1 - x0, y1 - y0
+        rows.append((i, x0, y0, x1, y1, w, h, txt, sep))
+        df.append(i, x0, y0, x1, y1, w, h, 1, 0, txt, sep)
+    return df, rows
+
+
+def _bench_call(fn, repeat: int):
+    """预热 1 次 + 计时 repeat 次，返回 (best_s, median_s, last_result)"""
+    result = fn()
+    samples = []
+    for _ in range(repeat):
+        t0 = time.perf_counter()
+        result = fn()
+        samples.append(time.perf_counter() - t0)
+    samples.sort()
+    return samples[0], samples[len(samples) // 2], result
+
+
+def _coord_bench_cases(df, needle: str):
+    """8 个坐标 API 的调用表: (name, field, callable)"""
+    xa, xb = COORD_BENCH_XR
+    ya, yb = COORD_BENCH_YR
+    t, s = "get_txt_coords", "get_sep_coords"
+    return [
+        (t,                    "text",     lambda: df.get_txt_coords(needle)),
+        (t + "_limit_y0y1",   "text",     lambda: df.get_txt_coords_limit_y0y1(needle, ya, yb)),
+        (t + "_limit_x0x1",   "text",     lambda: df.get_txt_coords_limit_x0x1(needle, xa, xb)),
+        (t + "_limit_bbox",   "text",     lambda: df.get_txt_coords_limit_bbox(needle, xa, ya, xb, yb)),
+        (s,                    "text_sep", lambda: df.get_sep_coords(needle)),
+        (s + "_limit_y0y1",   "text_sep", lambda: df.get_sep_coords_limit_y0y1(needle, ya, yb)),
+        (s + "_limit_x0x1",   "text_sep", lambda: df.get_sep_coords_limit_x0x1(needle, xa, xb)),
+        (s + "_limit_bbox",   "text_sep", lambda: df.get_sep_coords_limit_bbox(needle, xa, ya, xb, yb)),
+    ]
+
+
+def test_coords_benchmark():
+    section("103. 基准测试 — 子串精确坐标 API (8 APIs × 3 规模)")
+    print(f"   needle={COORD_BENCH_NEEDLE!r}, x_range={COORD_BENCH_XR}, y_range={COORD_BENCH_YR}")
+    print("   计时 time.perf_counter：预热 1 次，取 best / median；规模越大重复次数越少")
+    print("   硬断言只检查结果正确性 / 可复现 / 子集关系 / 加速比，不设绝对耗时阈值")
+
+    summary = []
+    small = None
+    for n in COORD_BENCH_SIZES:
+        repeat = 7 if n <= 1000 else (5 if n <= 10000 else 3)
+        t0 = time.perf_counter()
+        df, rows = _build_coords_bench_df(n)
+        build_ms = (time.perf_counter() - t0) * 1000
+        check(f"基准 N={n} 构造行数", len(df), n)
+        print(f"\n--- N={n:<7} 构造 {build_ms:7.1f} ms | repeat={repeat}")
+        print(f"   {'API':<34} {'best':>11} {'median':>11} {'us/row':>9} {'Mrows/s':>9} {'hits':>7}")
+        print(f"   {'-' * 34} {'-' * 11} {'-' * 11} {'-' * 9} {'-' * 9} {'-' * 7}")
+
+        cases = _coord_bench_cases(df, COORD_BENCH_NEEDLE)
+        results = {}
+        for name, field, call in cases:
+            best, median, got = _bench_call(call, repeat)
+            results[name] = got
+            us_per_row = median / n * 1e6
+            mrows_per_s = n / median / 1e6 if median > 0 else 0.0
+            summary.append((n, name, median, us_per_row, mrows_per_s))
+            print(f"   {name:<34} {best * 1000:9.3f}ms {median * 1000:9.3f}ms "
+                  f"{us_per_row:9.4f} {mrows_per_s:9.2f} {len(got):7d}")
+            check(f"N={n} {name} 返回 list", isinstance(got, list), True)
+            check(f"N={n} {name} 结果可复现", list(call()), list(got))
+
+        # 过滤模式的结果必须是对应字段全量结果的子集
+        base = {"text": set(results["get_txt_coords"]),
+                "text_sep": set(results["get_sep_coords"])}
+        for name, field, _ in cases[1:4] + cases[5:]:
+            check(f"N={n} {name} 结果 ⊆ 全量结果",
+                  all(c in base[field] for c in results[name]), True)
+
+        if n == COORD_BENCH_SIZES[0]:
+            small = (df, rows, repeat, results)
+
+    # ── Cython vs 纯 Python 参考实现（只在最小规模做，避免纯 Python 过慢）──
+    subsection("Cython vs 纯 Python 参考实现 (N=1000, 全量扫描)")
+    df, rows, repeat, results = small
+    for field, api in (("text", "get_txt_coords"), ("text_sep", "get_sep_coords")):
+        py_best, _, py_got = _bench_call(
+            lambda f=field: ref_coords(rows, COORD_BENCH_NEEDLE, f), 3)
+        cy_best, _, cy_got = _bench_call(
+            lambda a=api: getattr(df, a)(COORD_BENCH_NEEDLE), repeat)
+        check(f"{api} 结果与参考实现一致", list(cy_got), py_got)
+        check(f"{api} Cython 快于纯 Python", cy_best < py_best, True)
+        speedup = py_best / cy_best if cy_best > 0 else float("inf")
+        print(f"   {api:<34} Cython {cy_best * 1000:8.3f} ms | "
+              f"Python {py_best * 1000:8.3f} ms | 加速 {speedup:7.1f}x")
+
+    # ── 命中率对耗时的影响 ──
+    subsection("命中率影响 (N=1000, get_txt_coords)")
+    for desc, needle in (("高频命中", "a"), ("中频命中", COORD_BENCH_NEEDLE),
+                         ("零命中", "不存在的串")):
+        best, median, got = _bench_call(lambda q=needle: df.get_txt_coords(q), 7)
+        print(f"   {desc:<8} needle={needle!r:<16} best {best * 1000:8.3f} ms | "
+              f"median {median * 1000:8.3f} ms | hits {len(got):6d}")
+
+    # ── 规模扩展性（仅报告，不设时间阈值断言，避免机器抖动导致假失败）──
+    subsection("规模扩展性 (get_txt_coords, median)")
+    us_by_n = {}
+    for n, name, median, us_per_row, mrows_per_s in summary:
+        if name == "get_txt_coords":
+            us_by_n[n] = us_per_row
+            print(f"   N={n:<7} {median * 1000:9.3f} ms | {us_per_row:8.4f} us/row | "
+                  f"{mrows_per_s:8.2f} M rows/s")
+    lo, hi = COORD_BENCH_SIZES[0], COORD_BENCH_SIZES[-1]
+    print(f"   单行耗时倍率 N={hi}/N={lo}: {us_by_n[hi] / us_by_n[lo]:.2f}x "
+          f"(理想线性 ≈ 1.00x)")
+
+    # ── 返回坐标合法性 ──
+    check("N=1000 全部返回坐标为合法 4 元组 (x0<=x1, y0<=y1)",
+          all(len(c) == 4 and c[0] <= c[2] and c[1] <= c[3]
+              for got in results.values() for c in got), True)
+
+
+# ════════════════════════════════════════════════════════════════
 # 主函数
 # ════════════════════════════════════════════════════════════════
 
@@ -1499,6 +1660,9 @@ def main():
     test_performance_medium()
     test_performance_large()
 
+    # ── 坐标 API 基准测试 (103) ──
+    test_coords_benchmark()
+
     # ── 汇总 ──
     total = PASS + FAIL
     print(f"\n{'=' * 60}")
@@ -1510,10 +1674,16 @@ def main():
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] in ("--bench", "bench"):
+        test_coords_benchmark()
+        print(f"\n{'=' * 60}")
+        print(f"  基准结果: {PASS}/{PASS + FAIL} 通过, {FAIL} 失败")
+        print(f"{'=' * 60}")
+        sys.exit(1 if FAIL else 0)
     main()
 
 
-    """
+    r"""
     # 1. 区域限制 + 正则过滤的完美交集
     # 找出“既在表格内容区域(x0>100, y0>200...)内，又包含金额数字”的行：
     df_table_area = df.filter_in_bbox(100, 200, 800, 900)
