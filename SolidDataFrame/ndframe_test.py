@@ -1002,6 +1002,228 @@ def _build_random_df(n: int) -> NDframe:
     return df
 
 
+# ════════════════════════════════════════════════════════════════
+# 27. 子串精确坐标 API: get_txt_coords* / get_sep_coords*
+# ════════════════════════════════════════════════════════════════
+
+# (idx, x0, y0, x1, y1, width, height, text, text_sep)
+COORD_ROWS = [
+    (0,   0,   0, 100,  20, 100, 20, "ABCD",     "A B C D"),
+    (1, 100, 100, 200, 120, 100, 20, "ABAB",     "AB AB"),
+    (2, 200, 200, 300, 220, 100, 20, "发票号码", "发 票 号 码"),
+    (3,   0, 300, 100, 320, 100, 20, "AAA",      "A A A"),
+    (4, 300,   0, 400,  20, 100, 20, "NO_MATCH", "NO MATCH"),
+]
+
+_SPECIAL_CP = {0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2026}
+
+
+def _visual_weight(ch: str) -> float:
+    """与 pyx 中 _char_visual_weight 对齐：半角 1.0 / 全角 2.0"""
+    cp = ord(ch)
+    if cp < 0x80:
+        return 1.0
+    if cp in _SPECIAL_CP or cp >= 0x2E80:
+        return 2.0
+    return 1.0
+
+
+def make_coords_df() -> NDframe:
+    df = NDframe(len(COORD_ROWS))
+    for idx, x0, y0, x1, y1, w, h, txt, sep in COORD_ROWS:
+        df.append(idx, x0, y0, x1, y1, w, h, 1, 0, txt, sep)
+    return df
+
+
+def ref_coords(rows, a: str, field: str,
+               xr=None, yr=None) -> List[Tuple[int, int, int, int]]:
+    """纯 Python 参考实现：字符视觉宽度线性插值 + 范围过滤（与 pyx 语义一致）"""
+    if not a:
+        return []
+    res = []
+    text_at = 7 if field == "text" else 8
+    for r in rows:
+        x0, y0, x1, y1, width = r[1], r[2], r[3], r[4], r[5]
+        txt = r[text_at]
+        if yr is not None and (y0 < yr[0] or y1 > yr[1]):
+            continue
+        if xr is not None and (x1 < xr[0] or x0 > xr[1]):
+            continue
+        if a not in txt:
+            continue
+        tl, al = len(txt), len(a)
+        if tl == al:  # 整行命中，直接返回整行 bbox
+            if xr is None or (x0 >= xr[0] and x1 <= xr[1]):
+                res.append((x0, y0, x1, y1))
+            continue
+        row_w = float(x1 - x0) if x1 > x0 else float(width)
+        total = sum(_visual_weight(c) for c in txt)
+        if total <= 0:
+            continue
+        start = 0
+        while True:
+            pos = txt.find(a, start)
+            if pos < 0:
+                break
+            pw = sum(_visual_weight(c) for c in txt[:pos])
+            mw = sum(_visual_weight(c) for c in txt[pos:pos + al])
+            sx0 = x0 if pos == 0 else int(x0 + pw / total * row_w + 0.5)
+            sx1 = x1 if pos + al == tl else int(x0 + (pw + mw) / total * row_w + 0.5)
+            sx0 = max(sx0, x0)
+            sx1 = min(sx1, x1)
+            if sx0 > sx1:
+                sx0 = sx1
+            if xr is None or (sx0 >= xr[0] and sx1 <= xr[1]):
+                res.append((sx0, y0, sx1, y1))
+            start = pos + al  # 非重叠匹配
+    return res
+
+
+def test_coords_apis():
+    section("27. 子串精确坐标 get_txt_coords* / get_sep_coords*")
+    df = make_coords_df()
+
+    # ── 1. 基础插值：硬编码期望值（防止参考实现与 Cython 同时漂移）──
+    subsection("基础插值 / ASCII 快路径 / 全角权重")
+    check("get_txt_coords('AB')", df.get_txt_coords("AB"),
+          [(0, 0, 50, 20), (100, 100, 150, 120), (150, 100, 200, 120)])
+    check("get_txt_coords('ABCD') 整行命中", df.get_txt_coords("ABCD"), [(0, 0, 100, 20)])
+    check("get_txt_coords('A') 单行多次命中", df.get_txt_coords("AAA"), [(0, 300, 100, 320)])
+    check("get_txt_coords('票') 全角权重", df.get_txt_coords("票"), [(225, 200, 250, 220)])
+    check("get_txt_coords('号码') 行尾贴靠", df.get_txt_coords("号码"), [(250, 200, 300, 220)])
+    check("get_sep_coords('AB')", df.get_sep_coords("AB"),
+          [(100, 100, 140, 120), (160, 100, 200, 120)])
+    check("get_sep_coords(' ') 首行", df.get_sep_coords(" ")[:3],
+          [(14, 0, 29, 20), (43, 0, 57, 20), (71, 0, 86, 20)])
+    check("get_sep_coords(' ') 全角混合", df.get_sep_coords(" ")[4:7],
+          [(218, 200, 227, 220), (245, 200, 255, 220), (273, 200, 282, 220)])
+    check("get_coords 是 get_txt_coords 的别名", df.get_coords("AB"), df.get_txt_coords("AB"))
+
+    # ── 2. 空值 / 未命中 / 类型校验 ──
+    subsection("边界输入")
+    check("get_txt_coords('')", df.get_txt_coords(""), [])
+    check("get_sep_coords('')", df.get_sep_coords(""), [])
+    check("get_txt_coords 未命中", df.get_txt_coords("不存在的串"), [])
+    check("get_sep_coords 未命中", df.get_sep_coords("不存在的串"), [])
+    # Cython 的 `str a` 参数默认允许 None（not None 才禁止），此处被 `not a` 视作空串
+    check("get_txt_coords(None) 按空串处理", df.get_txt_coords(None), [])
+    try:
+        df.get_txt_coords(123)
+        check("get_txt_coords(123) raises TypeError", False, True)
+    except TypeError:
+        check("get_txt_coords(123) raises TypeError", True, True)
+
+    empty = NDframe()
+    empty_calls = [
+        ("get_txt_coords", lambda: empty.get_txt_coords("AB")),
+        ("get_txt_coords_limit_y0y1", lambda: empty.get_txt_coords_limit_y0y1("AB", 0, 10)),
+        ("get_txt_coords_limit_x0x1", lambda: empty.get_txt_coords_limit_x0x1("AB", 0, 10)),
+        ("get_txt_coords_limit_bbox", lambda: empty.get_txt_coords_limit_bbox("AB", 0, 0, 10, 10)),
+        ("get_sep_coords", lambda: empty.get_sep_coords(" ")),
+        ("get_sep_coords_limit_y0y1", lambda: empty.get_sep_coords_limit_y0y1(" ", 0, 10)),
+        ("get_sep_coords_limit_x0x1", lambda: empty.get_sep_coords_limit_x0x1(" ", 0, 10)),
+        ("get_sep_coords_limit_bbox", lambda: empty.get_sep_coords_limit_bbox(" ", 0, 0, 10, 10)),
+        ("get_coords", lambda: empty.get_coords("AB")),
+    ]
+    for name, call in empty_calls:
+        check(f"空表 {name} 返回 []", call(), [])
+
+    # ── 3. y / x / bbox 范围过滤 ──
+    subsection("范围过滤 y0y1 / x0x1 / bbox")
+    check("txt y[0,20]", df.get_txt_coords_limit_y0y1("AB", 0, 20), [(0, 0, 50, 20)])
+    check("txt y[100,120]", df.get_txt_coords_limit_y0y1("AB", 100, 120),
+          [(100, 100, 150, 120), (150, 100, 200, 120)])
+    check("txt y[0,119] 排除未完全包含的行", df.get_txt_coords_limit_y0y1("AB", 0, 119),
+          [(0, 0, 50, 20)])
+    check("txt x[0,100] 按子串坐标判定", df.get_txt_coords_limit_x0x1("AB", 0, 100),
+          [(0, 0, 50, 20)])
+    check("txt x[100,200] 闭区间端点", df.get_txt_coords_limit_x0x1("AB", 100, 200),
+          [(100, 100, 150, 120), (150, 100, 200, 120)])
+    check("txt bbox[0,0,100,20]", df.get_txt_coords_limit_bbox("AB", 0, 0, 100, 20),
+          [(0, 0, 50, 20)])
+    check("txt bbox[100,100,200,120]", df.get_txt_coords_limit_bbox("AB", 100, 100, 200, 120),
+          [(100, 100, 150, 120), (150, 100, 200, 120)])
+
+    check("sep y[0,20]", df.get_sep_coords_limit_y0y1(" ", 0, 20),
+          ref_coords(COORD_ROWS, " ", "text_sep", yr=(0, 20)))
+    check("sep x[0,100]", df.get_sep_coords_limit_x0x1(" ", 0, 100),
+          ref_coords(COORD_ROWS, " ", "text_sep", xr=(0, 100)))
+    check("sep bbox[0,0,200,220]", df.get_sep_coords_limit_bbox(" ", 0, 0, 200, 220),
+          ref_coords(COORD_ROWS, " ", "text_sep", xr=(0, 200), yr=(0, 220)))
+
+    # 所有返回结果都必须落在请求的 x 区间内（子串级判定）
+    for xa, xb in [(0, 100), (100, 200), (200, 400), (0, 400)]:
+        got = df.get_txt_coords_limit_x0x1("AB", xa, xb)
+        check(f"txt x[{xa},{xb}] 结果均在区间内",
+              all(xa <= c[0] <= c[2] <= xb for c in got), True)
+
+    # 负值钳制：-1 → 0
+    check("txt 负坐标钳制等价", df.get_txt_coords_limit_x0x1("AB", -1, 100),
+          df.get_txt_coords_limit_x0x1("AB", 0, 100))
+    check("sep 负坐标钳制等价", df.get_sep_coords_limit_bbox(" ", -1, -1, 200, 220),
+          df.get_sep_coords_limit_bbox(" ", 0, 0, 200, 220))
+
+    # ── 4. 非法区间统一抛 ValueError ──
+    subsection("非法区间校验")
+    invalid_calls = [
+        ("txt y0>y1", lambda: df.get_txt_coords_limit_y0y1("AB", 20, 0)),
+        ("txt x0>x1", lambda: df.get_txt_coords_limit_x0x1("AB", 200, 100)),
+        ("txt bbox x 反向", lambda: df.get_txt_coords_limit_bbox("AB", 200, 0, 100, 20)),
+        ("txt bbox y 反向", lambda: df.get_txt_coords_limit_bbox("AB", 0, 20, 100, 0)),
+        ("sep y0>y1", lambda: df.get_sep_coords_limit_y0y1(" ", 20, 0)),
+        ("sep x0>x1", lambda: df.get_sep_coords_limit_x0x1(" ", 200, 100)),
+        ("sep bbox x 反向", lambda: df.get_sep_coords_limit_bbox(" ", 200, 0, 100, 20)),
+        ("sep bbox y 反向", lambda: df.get_sep_coords_limit_bbox(" ", 0, 20, 100, 0)),
+    ]
+    for name, call in invalid_calls:
+        try:
+            call()
+            check(f"{name} raises ValueError", False, True)
+        except ValueError:
+            check(f"{name} raises ValueError", True, True)
+
+    # ── 5. 随机差分：8 个 API 全量对齐纯 Python 参考实现 ──
+    subsection("随机差分 (ASCII / 全角 / Latin-1 混合)")
+    random.seed(20261113)
+    alphabet = list("abcAB 12") + list("发票号码中文—“”…é")
+    rand_rows = []
+    rand_df = NDframe(80)
+    for i in range(80):
+        txt = "".join(random.choice(alphabet) for _ in range(random.randint(1, 12)))
+        sep = " ".join(txt) if i % 2 == 0 else txt
+        x0, y0 = random.randint(0, 200), random.randint(0, 200)
+        x1, y1 = x0 + random.randint(1, 120), y0 + random.randint(1, 40)
+        w, h = x1 - x0, y1 - y0
+        rand_rows.append((i, x0, y0, x1, y1, w, h, txt, sep))
+        rand_df.append(i, x0, y0, x1, y1, w, h, 1, 0, txt, sep)
+
+    ranges = [None, (0, 100), (100, 200), (0, 320), (150, 260)]
+    needles = ["a", "ab", "abc", "发", "发票", "中", "—", "é", " ", ""]
+    mismatches = 0
+    cases = 0
+    for a in needles:
+        for xr in ranges:
+            for yr in (None, (0, 120), (100, 240), (0, 240)):
+                for field in ("text", "text_sep"):
+                    exp = ref_coords(rand_rows, a, field, xr=xr, yr=yr)
+                    prefix = "get_txt_coords" if field == "text" else "get_sep_coords"
+                    if xr is None and yr is None:
+                        got = getattr(rand_df, prefix)(a)
+                    elif yr is None:
+                        got = getattr(rand_df, f"{prefix}_limit_x0x1")(a, *xr)
+                    elif xr is None:
+                        got = getattr(rand_df, f"{prefix}_limit_y0y1")(a, *yr)
+                    else:
+                        got = getattr(rand_df, f"{prefix}_limit_bbox")(a, xr[0], yr[0], xr[1], yr[1])
+                    cases += 1
+                    if list(got) != exp:
+                        mismatches += 1
+                        if mismatches <= 3:
+                            print(f"   DIFF {prefix} a={a!r} xr={xr} yr={yr} "
+                                  f"exp={exp[:3]} got={list(got)[:3]}")
+    check(f"随机差分 {cases} 组用例全部一致", mismatches, 0)
+
+
 def test_performance_small():
     section("100. 性能测试 — 小规模 (1000 rows)")
     subsection("构造")
@@ -1270,6 +1492,7 @@ def main():
 
     # ── 小型人工数据精确测试 ──
     test_small_df_suite()
+    test_coords_apis()
 
     # ── 性能压力测试 ──
     test_performance_small()

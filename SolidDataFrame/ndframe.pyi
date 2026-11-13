@@ -1,4 +1,4 @@
-from typing import Optional, List, Dict, Any, Union, Iterator, Tuple
+from typing import Optional, List, Dict, Any, Union, Iterator, Tuple, Set
 from re import Pattern
 
 
@@ -99,7 +99,41 @@ class NDframe:
                 print(row["text"])
         """
 
-    # ── 魔术方法 ──
+    # ── 运算符 (+ / - / &) ──
+    def __add__(self, other: 'NDframe') -> 'NDframe':
+        """拼接：df_a + df_b 按行顺序拼接两个 NDframe，返回新 NDframe
+
+        操作数必须是 NDframe；其他类型返回 NotImplemented（调用方表现为 TypeError）。
+
+        示例::
+
+            merged = df_a + df_b
+        """
+
+    def __sub__(self, other: Union['NDframe', int, List[int], Tuple[int, ...], Set[int]]) -> 'NDframe':
+        """差集：从 self 中排除 other 指定的行，返回新 NDframe
+
+        other 支持 NDframe / 单个 idx(int) / idx 集合(list、tuple、set)。
+
+        示例::
+
+            rest = df - df_table       # 剔除子帧包含的行
+            rest = df - [0, 2, 5]     # 按 idx 列表剔除
+            rest = df - 3             # 按单个 idx 剔除
+        """
+
+    def __and__(self, other: Union['NDframe', int, List[int], Tuple[int, ...], Set[int]]) -> 'NDframe':
+        """交集：按 row.idx 匹配取共有行，保持 self 的原有顺序，返回新 NDframe
+
+        other 支持 NDframe / 单个 idx(int) / idx 集合(list、tuple、set)。
+
+        示例::
+
+            common = df_a & df_b
+            common = df & [1, 3, 5]
+            common = df & 2
+        """
+
     def __getitem__(self, key: Union[int, slice]) -> Union[Dict[str, Any], 'NDframe']:
         """支持 df[3] 返回行字典，df[1:5] 返回切片 NDframe
 

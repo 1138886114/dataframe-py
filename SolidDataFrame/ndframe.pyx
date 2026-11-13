@@ -3718,16 +3718,16 @@ cdef class NDframe:
         return self._merge_line(width_threshold, height_threshold, sep)
 
     @cython.always_allow_keywords(False)
-    def filter_idx_greater(self, int idx_):
+    def filter_idx_greater(self, Py_ssize_t idx_):
         """返回行 idx > idx_ 的所有行构成的新 NDframe"""
         return self._df_filter_by_int(FIELD_idx, idx_, 0, OP_GREATER)
 
     @cython.always_allow_keywords(False)
-    def filter_idx_less(self, int idx_):
+    def filter_idx_less(self, Py_ssize_t idx_):
         """返回行 idx < idx_ 的所有行构成的新 NDframe"""
         return self._df_filter_by_int(FIELD_idx, idx_, 0, OP_LESS)
 
-    def filter_idx_between(self, int idx_low, int idx_hight):
+    def filter_idx_between(self, Py_ssize_t idx_low, Py_ssize_t idx_hight):
         """返回行 idx 在 (idx_low, idx_hight) 开区间内的所有行构成的新 NDframe"""
         if idx_low > idx_hight:
             raise ValueError(f"idx_low({idx_low}) must be <= idx_hight({idx_hight})")
@@ -3884,12 +3884,11 @@ cdef class NDframe:
     # 3. get_sep_coords 系列公共 API (针对 text_sep_list)
     # ========================================================
     @cython.always_allow_keywords(False)
-    def get_sep_coords(self, str a):
+    def get_sep_coords(self, str a not None):
         """遍历 text_sep_list 搜索子字符串 a 的精确坐标列表: list[(x0, y0, x1, y1)]"""
         return self._search_coords_all(self.text_sep_list, a)
 
-    @cython.always_allow_keywords(False)
-    def get_sep_coords_limit_y0y1(self, str a, int y0, int y1):
+    def get_sep_coords_limit_y0y1(self, str a not None, Py_ssize_t y0, Py_ssize_t y1, /):
         """仅在指定垂直范围 [y0, y1] 内搜索 text_sep_list 中子字符串 a 的精确坐标列表"""
         if y0 < 0: y0 = 0
         if y1 < 0: y1 = 0
@@ -3897,8 +3896,7 @@ cdef class NDframe:
             raise ValueError(f"Invalid y-range: y0({y0}) > y1({y1})")
         return self._search_coords_y(self.text_sep_list, a, y0, y1)
 
-    @cython.always_allow_keywords(False)
-    def get_sep_coords_limit_x0x1(self, str a, int x0, int x1):
+    def get_sep_coords_limit_x0x1(self, str a not None, Py_ssize_t x0, Py_ssize_t x1, /):
         """仅在指定水平范围 [x0, x1] 内搜索 text_sep_list 中子字符串 a 的精确坐标列表"""
         if x0 < 0: x0 = 0
         if x1 < 0: x1 = 0
@@ -3906,8 +3904,7 @@ cdef class NDframe:
             raise ValueError(f"Invalid x-range: x0({x0}) > x1({x1})")
         return self._search_coords_x(self.text_sep_list, a, x0, x1)
 
-    @cython.always_allow_keywords(False)
-    def get_sep_coords_limit_bbox(self, str a, int x0, int y0, int x1, int y1):
+    def get_sep_coords_limit_bbox(self, str a not None, Py_ssize_t x0, Py_ssize_t y0, Py_ssize_t x1, Py_ssize_t y1, /):
         """仅在指定矩形框 [x0, y0, x1, y1] 内搜索 text_sep_list 中子字符串 a 的精确坐标列表"""
         if x0 < 0: x0 = 0
         if y0 < 0: y0 = 0
@@ -3918,12 +3915,11 @@ cdef class NDframe:
         return self._search_coords_bbox(self.text_sep_list, a, x0, y0, x1, y1)
 
     @cython.always_allow_keywords(False)
-    def get_txt_coords(self, str a):
+    def get_txt_coords(self, str a not None):
         """遍历 text_list 搜索子字符串 a 的精确坐标列表: list[(x0, y0, x1, y1)]"""
         return self._search_coords_all(self.text_list, a)
 
-    @cython.always_allow_keywords(False)
-    def get_txt_coords_limit_y0y1(self, str a, int y0, int y1):
+    def get_txt_coords_limit_y0y1(self, str a not None, Py_ssize_t y0, Py_ssize_t y1, /):
         """仅在指定垂直范围 [y0, y1] 内搜索 text_list 中子字符串 a 的精确坐标列表"""
         if y0 < 0: y0 = 0
         if y1 < 0: y1 = 0
@@ -3931,8 +3927,7 @@ cdef class NDframe:
             raise ValueError(f"Invalid y-range: y0({y0}) > y1({y1})")
         return self._search_coords_y(self.text_list, a, y0, y1)
 
-    @cython.always_allow_keywords(False)
-    def get_txt_coords_limit_x0x1(self, str a, int x0, int x1):
+    def get_txt_coords_limit_x0x1(self, str a not None, Py_ssize_t x0, Py_ssize_t x1, /):
         """仅在指定水平范围 [x0, x1] 内搜索 text_list 中子字符串 a 的精确坐标列表"""
         if x0 < 0: x0 = 0
         if x1 < 0: x1 = 0
@@ -3940,8 +3935,7 @@ cdef class NDframe:
             raise ValueError(f"Invalid x-range: x0({x0}) > x1({x1})")
         return self._search_coords_x(self.text_list, a, x0, x1)
 
-    @cython.always_allow_keywords(False)
-    def get_txt_coords_limit_bbox(self, str a, int x0, int y0, int x1, int y1):
+    def get_txt_coords_limit_bbox(self, str a not None, Py_ssize_t x0, Py_ssize_t y0, Py_ssize_t x1, Py_ssize_t y1, /):
         """仅在指定矩形框 [x0, y0, x1, y1] 内搜索 text_list 中子字符串 a 的精确坐标列表"""
         if x0 < 0: x0 = 0
         if y0 < 0: y0 = 0
@@ -3952,5 +3946,5 @@ cdef class NDframe:
         return self._search_coords_bbox(self.text_list, a, x0, y0, x1, y1)
 
     @cython.always_allow_keywords(False)
-    def get_coords(self, str a):
+    def get_coords(self, str a not None):
         return self._search_coords_all(self.text_list, a)
