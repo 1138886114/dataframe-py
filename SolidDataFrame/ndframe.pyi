@@ -1,4 +1,4 @@
-from typing import Optional, List, Dict, Any, Union, Iterator
+from typing import Optional, List, Dict, Any, Union, Iterator, Tuple
 from re import Pattern
 
 
@@ -188,20 +188,20 @@ class NDframe:
             df.print("OCR")
         """
 
-    def head(self, n: int = 10) -> 'NDframe':
-        """返回前 n 行的新 NDframe
+    def head(self) -> 'NDframe':
+        """返回前 10 行的新 NDframe
 
         示例::
 
-            df.head(10)
+            df.head()
         """
 
-    def tail(self, n: int = 10) -> 'NDframe':
-        """返回后 n 行的新 NDframe
+    def tail(self) -> 'NDframe':
+        """返回后 10 行的新 NDframe
 
         示例::
 
-            df.tail(3)
+            df.tail()
         """
 
     def copy(self) -> 'NDframe':
@@ -336,6 +336,19 @@ class NDframe:
             sub = df.filter_less_point(500, 800)
         """
 
+    # ── idx 过滤 (返回新 NDframe) ──
+    def filter_idx_greater(self, idx_: int) -> 'NDframe':
+        """返回 idx > idx_ 的所有行构成的新 NDframe"""
+
+    def filter_idx_less(self, idx_: int) -> 'NDframe':
+        """返回 idx < idx_ 的所有行构成的新 NDframe"""
+
+    def filter_idx_between(self, idx_low: int, idx_hight: int) -> 'NDframe':
+        """返回 idx 在开区间 (idx_low, idx_hight) 内的所有行构成的新 NDframe
+
+        idx_low > idx_hight 抛 ValueError。
+        """
+
     # ── 排序 (原地操作，返回 self) ──
     def sort_by_x0(self, descending: bool = False) -> 'NDframe':
         """按 x0 排序（就地）
@@ -444,22 +457,81 @@ class NDframe:
             merged = df.merge_line(10, 5, " ")
         """
 
-    # ── 子串坐标 ──
-    def get_txt_coords(self, a: str) -> List[tuple]:
-        """返回 text 字段中包含子串 a 的精确坐标列表list[(x0, y0, x1, y1)]
+    # ── 子串精确坐标 ──
+    def get_txt_coords(self, a: str) -> List[Tuple[int, int, int, int]]:
+        """遍历 text 字段，返回子串 a 的精确坐标列表 [(x0, y0, x1, y1)]
 
         示例::
 
             coords = df.get_txt_coords("发票")
         """
 
-    def get_sep_coords(self, a: str) -> List[tuple]:
-        """返回 text_sep 字段中包含子串 a 的精确坐标列表list[(x0, y0, x1, y1)]
+    def get_txt_coords_limit_y0y1(self, a: str, y0: int, y1: int) -> List[Tuple[int, int, int, int]]:
+        """仅保留整行 bbox 在垂直闭区间 [y0, y1] 内的命中结果
+
+        整行需满足 row.y0 >= y0 且 row.y1 <= y1；y0 > y1 抛 ValueError。
+
+        示例::
+
+            coords = df.get_txt_coords_limit_y0y1("发票", 0, 100)
+        """
+
+    def get_txt_coords_limit_x0x1(self, a: str, x0: int, x1: int) -> List[Tuple[int, int, int, int]]:
+        """仅保留插值后的子串坐标落在水平闭区间 [x0, x1] 内的命中结果
+
+        判定对象是子串坐标(sub_x0 >= x0 且 sub_x1 <= x1)，不是整行 bbox；
+        x0 > x1 抛 ValueError。
+
+        示例::
+
+            coords = df.get_txt_coords_limit_x0x1("发票", 0, 500)
+        """
+
+    def get_txt_coords_limit_bbox(self, a: str, x0: int, y0: int, x1: int, y1: int) -> List[Tuple[int, int, int, int]]:
+        """仅保留落在矩形框 [x0, y0, x1, y1] 内的命中结果
+
+        垂直方向按整行包含判定，水平方向按子串坐标包含判定；
+        x0 > x1 或 y0 > y1 抛 ValueError。
+
+        示例::
+
+            coords = df.get_txt_coords_limit_bbox("发票", 0, 0, 500, 100)
+        """
+
+    def get_sep_coords(self, a: str) -> List[Tuple[int, int, int, int]]:
+        """遍历 text_sep 字段，返回子串 a 的精确坐标列表 [(x0, y0, x1, y1)]
 
         示例::
 
             coords = df.get_sep_coords(" ")
         """
+
+    def get_sep_coords_limit_y0y1(self, a: str, y0: int, y1: int) -> List[Tuple[int, int, int, int]]:
+        """get_sep_coords 的垂直区间 [y0, y1] 限定版，语义同 get_txt_coords_limit_y0y1
+
+        示例::
+
+            coords = df.get_sep_coords_limit_y0y1(" ", 0, 100)
+        """
+
+    def get_sep_coords_limit_x0x1(self, a: str, x0: int, x1: int) -> List[Tuple[int, int, int, int]]:
+        """get_sep_coords 的水平区间 [x0, x1] 限定版，语义同 get_txt_coords_limit_x0x1
+
+        示例::
+
+            coords = df.get_sep_coords_limit_x0x1(" ", 0, 500)
+        """
+
+    def get_sep_coords_limit_bbox(self, a: str, x0: int, y0: int, x1: int, y1: int) -> List[Tuple[int, int, int, int]]:
+        """get_sep_coords 的矩形框 [x0, y0, x1, y1] 限定版，语义同 get_txt_coords_limit_bbox
+
+        示例::
+
+            coords = df.get_sep_coords_limit_bbox(" ", 0, 0, 500, 100)
+        """
+
+    def get_coords(self, a: str) -> List[Tuple[int, int, int, int]]:
+        """get_txt_coords 的兼容别名，等价于 df.get_txt_coords(a)"""
 
 
 class StringAccessor:
