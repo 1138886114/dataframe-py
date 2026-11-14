@@ -148,8 +148,7 @@ cdef class StringAccessor:
     cdef NDframe df
     cdef int field
 
-    @cython.always_allow_keywords(False)
-    def __cinit__(self, NDframe df, int field):
+    def __cinit__(self, NDframe df not None, Py_ssize_t field, /):
         self.df = df
         self.field = field
 
@@ -188,15 +187,15 @@ cdef class StringAccessor:
         return self.df._str_slice(self.field, start, stop, step)
 
     @cython.always_allow_keywords(False)
-    def count(self, str sub):
+    def count(self, str sub not None):
         return self.df._str_count(self.field, sub)
 
     @cython.always_allow_keywords(False)
-    def startswith(self, str prefix):
+    def startswith(self, str prefix not None):
         return self.df._df_str_starts_ends(self.field, prefix, True)
 
     @cython.always_allow_keywords(False)
-    def endswith(self, str suffix):
+    def endswith(self, str suffix not None):
         return self.df._df_str_starts_ends(self.field, suffix, False)
 
     def strip(self, str chars=None):
@@ -260,13 +259,12 @@ cdef class StringAccessor:
         return self.df._keep_charset(self.field, False)
 
     @cython.always_allow_keywords(False)
-    def contains(self, pattern):
+    def contains(self, object pattern not None):
         """正则过滤，返回新 NDframe"""
         pattern = _ensure_regex(pattern)
         return self.df._df_regex(self.field, pattern)
 
-    @cython.always_allow_keywords(False)
-    def contains_in_bbox(self, object pattern not None, int x0, int y0, int x1, int y1):
+    def contains_in_bbox(self, object pattern not None, Py_ssize_t x0, Py_ssize_t y0, Py_ssize_t x1, Py_ssize_t y1, /):
         """在指定坐标框内进行正则过滤，返回新 NDframe"""
         if x0 < 0: x0 = 0
         if y0 < 0: y0 = 0
@@ -279,7 +277,7 @@ cdef class StringAccessor:
         cdef NDframe df = self.df
         return df._df_regex_in_x0y0x1y1(self.field, pattern, x0, y0, x1, y1)
 
-    def replace(self, str old_str, str new_str, str old_str2="", str new_str2=""):
+    def replace(self, str old_str not None, str new_str, str old_str2="", str new_str2=""):
         """就地替换，返回原 df 方便链式调用。支持双字符串替换（可选第二对）"""
         cdef NDframe df = self.df
         if old_str2:
@@ -306,14 +304,14 @@ cdef class StringAccessor:
         return self.df._join(self.field, separator)
 
     @cython.always_allow_keywords(False)
-    def strlen_greater(self, int n):
+    def strlen_greater(self, Py_ssize_t n):
         """返回字符串长度 > n 的行构成的新 NDframe"""
         if n < 0:
             raise ValueError("n must be >= 0")
         return self.df._df_strlen_cmp(self.field, n, OP_GREATER)
 
     @cython.always_allow_keywords(False)
-    def strlen_less(self, int n):
+    def strlen_less(self, Py_ssize_t n):
         """返回字符串长度 < n 的行构成的新 NDframe"""
         if n < 1:
             raise ValueError("n must be > 0")
@@ -363,31 +361,28 @@ cdef class StringAccessor:
         """检查字段值是否包含给定字符串集合中的任意一个"""
         return self.df._contains_any(self.field, texts)
 
-    @cython.always_allow_keywords(False)
-    def regex_strlen_greater(self, object pattern not None, int n):
+    def regex_strlen_greater(self, object pattern not None, Py_ssize_t n ,/):
         """正则匹配 && 字符串长度 > n 的行 → 新 NDframe"""
         if n < 0:
             raise ValueError("n must be >= 0")
         pattern = _ensure_regex(pattern)
         return self.df._df_regex_strlen_cmp(self.field, pattern, n, OP_GREATER)
 
-    @cython.always_allow_keywords(False)
-    def regex_strlen_less(self, object pattern not None, int n):
+    def regex_strlen_less(self, object pattern not None, Py_ssize_t n ,/):
         """正则匹配 && 字符串长度 < n 的行 → 新 NDframe"""
         if n < 1:
             raise ValueError("n must be > 0")
         pattern = _ensure_regex(pattern)
         return self.df._df_regex_strlen_cmp(self.field, pattern, n, OP_LESS)
 
-    @cython.always_allow_keywords(False)
-    def regex_strlen_equal(self, object pattern not None, int n):
+    def regex_strlen_equal(self, object pattern not None, Py_ssize_t n ,/):
         """正则匹配 && 字符串长度 == n 的行 → 新 NDframe"""
         if n < 0:
             raise ValueError("n must be >= 0")
         pattern = _ensure_regex(pattern)
         return self.df._df_regex_strlen_cmp(self.field, pattern, n, OP_EQUAL)
 
-    def replace_to(self, str old_str, str new_str, str target_field="text"):
+    def replace_to(self, str old_str not None, str new_str, str target_field="text"):
         """将本字段的 old_str 替换为 new_str，写入 target_field（就地）
         
         target_field: "text" 或 "text_sep"，默认同字段
@@ -418,7 +413,8 @@ cdef class StringAccessor:
         pattern = _ensure_regex(pattern)
         return self.df._idx_regex(self.field, pattern)
 
-    def idx_contains_in_bbox(self, object pattern not None, int x0, int y0, int x1, int y1):
+    def idx_contains_in_bbox(self, object pattern not None,
+                             Py_ssize_t x0, Py_ssize_t y0, Py_ssize_t x1, Py_ssize_t y1 ,/):
         if x0 < 0: x0 = 0
         if x1 < 0: x1 = 0
         if y0 < 0: y0 = 0
@@ -430,36 +426,36 @@ cdef class StringAccessor:
         return self.df._idx_regex_in_bbox(self.field, pattern, x0, y0, x1, y1)
 
     @cython.always_allow_keywords(False)
-    def idx_strlen_greater(self, int n):
+    def idx_strlen_greater(self, Py_ssize_t n):
         if n < 0:
             raise ValueError(f"invalid length: {n}")
         return self.df._idx_strlen_cmp(self.field, n, OP_GREATER)
 
     @cython.always_allow_keywords(False)
-    def idx_strlen_less(self, int n):
+    def idx_strlen_less(self, Py_ssize_t n):
         if n < 0:
             raise ValueError(f"invalid length: {n}")
         return self.df._idx_strlen_cmp(self.field, n, OP_LESS)
 
     @cython.always_allow_keywords(False)
-    def idx_strlen_equal(self, int n):
+    def idx_strlen_equal(self, Py_ssize_t n):
         if n < 0:
             raise ValueError(f"invalid length: {n}")
         return self.df._idx_strlen_cmp(self.field, n, OP_EQUAL)
 
-    def idx_regex_strlen_greater(self, object pattern not None, int n):
+    def idx_regex_strlen_greater(self, object pattern not None, Py_ssize_t n ,/):
         if n < 0:
             raise ValueError(f"invalid length: {n}")
         pattern = _ensure_regex(pattern)
         return self.df._idx_regex_strlen_cmp(self.field, pattern, n, OP_GREATER)
 
-    def idx_regex_strlen_less(self, object pattern not None, int n):
+    def idx_regex_strlen_less(self, object pattern not None, Py_ssize_t n ,/):
         if n < 0:
             raise ValueError(f"invalid length: {n}")
         pattern = _ensure_regex(pattern)
         return self.df._idx_regex_strlen_cmp(self.field, pattern, n, OP_LESS)
 
-    def idx_regex_strlen_equal(self, object pattern not None, int n):
+    def idx_regex_strlen_equal(self, object pattern not None, Py_ssize_t n ,/):
         if n < 0:
             raise ValueError(f"invalid length: {n}")
         pattern = _ensure_regex(pattern)
@@ -473,8 +469,7 @@ cdef class NumericAccessor:
     cdef NDframe df
     cdef int field_id
 
-    @cython.always_allow_keywords(False)
-    def __cinit__(self, NDframe df, int field_id):
+    def __cinit__(self, NDframe df not None, Py_ssize_t field_id, /):
         self.df = df
         self.field_id = field_id
 
@@ -585,29 +580,29 @@ cdef class NumericAccessor:
         return self.df._mean_col(self.field_id)
 
     @cython.always_allow_keywords(False)
-    def greater(self, int value):
+    def greater(self, Py_ssize_t value):
         """返回该字段值 > value 的行构成的新 NDframe"""
         return self.df._df_filter_by_int(self.field_id, value, 0, OP_GREATER)
 
     @cython.always_allow_keywords(False)
-    def less(self, int value):
+    def less(self, Py_ssize_t value):
         """返回该字段值 < value 的行构成的新 NDframe"""
         return self.df._df_filter_by_int(self.field_id, value, 0, OP_LESS)
 
-    def between(self, int lo, int hi):
+    def between(self, Py_ssize_t lo, Py_ssize_t hi):
         """返回该字段值在 (lo, hi) 区间内的行构成的新 NDframe"""
         if lo > hi:
             raise ValueError("lo must be less than hi")
         return self.df._df_filter_by_int(self.field_id, lo, hi, OP_BETWEEN)
 
     @cython.always_allow_keywords(False)
-    def add(self, int value):
+    def add(self, Py_ssize_t value):
         """就地：每个值 +value"""
         self.df._add_col(self.field_id, value)
         return self.df
 
     @cython.always_allow_keywords(False)
-    def sub(self, int value):
+    def sub(self, Py_ssize_t value):
         """就地：每个值 -value（不低于0）"""
         self.df._sub_col(self.field_id, value)
         return self.df
@@ -618,21 +613,21 @@ cdef class NumericAccessor:
         return self.df
 
     @cython.always_allow_keywords(False)
-    def idx_greater(self, int value):
+    def idx_greater(self, Py_ssize_t value):
         """返回该字段值 > value 的索引"""
         return self.df._idx_filter_by_int(self.field_id, value, 0, OP_GREATER)
 
     @cython.always_allow_keywords(False)
-    def idx_less(self, int value):
+    def idx_less(self, Py_ssize_t value):
         """返回该字段值 < value 的索引"""
         return self.df._idx_filter_by_int(self.field_id, value, 0, OP_LESS)
 
     @cython.always_allow_keywords(False)
-    def idx_equal(self, int value):
+    def idx_equal(self, Py_ssize_t value):
         """返回该字段值 = value 的索引"""
         return self.df._idx_filter_by_int(self.field_id, value, 0, OP_EQUAL)
 
-    def idx_between(self, int lo, int hi):
+    def idx_between(self, Py_ssize_t lo, Py_ssize_t hi):
         """返回该字段值在 [lo, hi) 之间的索引"""
         return self.df._idx_filter_by_int(self.field_id, lo, hi, OP_BETWEEN)
 
@@ -1286,7 +1281,7 @@ cdef class NDframe:
     @cython.always_allow_keywords(False)
     def append(self, int idx, int x0, int y0, int x1, int y1,
                int width, int height, int page, int flags,
-               str text, str text_sep=""):
+               str text not None, str text_sep=""):
         cdef Py_ssize_t n = self.length
         if n >= self._capacity:
             self._grow()
@@ -1343,7 +1338,7 @@ cdef class NDframe:
 
 
     @classmethod
-    def from_dict(cls, dict data):
+    def from_dict(cls, dict data not None):
         cdef object tmp
         cdef list l_x0, l_y0, l_x1, l_y1, l_w, l_h, l_text
 
@@ -3396,8 +3391,7 @@ cdef class NDframe:
     # ========================================================
     # 全局坐标 IDX 提取系列
     # ========================================================
-    @cython.always_allow_keywords(False)
-    def idx_in_bbox(self, int x0, int y0, int x1, int y1):
+    def idx_in_bbox(self, Py_ssize_t x0, Py_ssize_t y0, Py_ssize_t x1, Py_ssize_t y1, /):
         if x0 > x1 or y0 > y1:
             raise ValueError("Invalid x0 y0 x1 y1 values")
         if x0 < 0: x0 = 0
@@ -3418,8 +3412,7 @@ cdef class NDframe:
                 res.append(i)
         return res
 
-    @cython.always_allow_keywords(False)
-    def idx_in_x0x1(self, int x0, int x1):
+    def idx_in_x0x1(self, Py_ssize_t x0, Py_ssize_t x1, /):
         if x0 > x1:
             raise ValueError("Invalid x0 and x1 values")
         if x0 < 0: x0 = 0
@@ -3437,8 +3430,7 @@ cdef class NDframe:
                 res.append(i)
         return res
 
-    @cython.always_allow_keywords(False)
-    def idx_in_y0y1(self, int y0, int y1):
+    def idx_in_y0y1(self, Py_ssize_t y0, Py_ssize_t y1, /):
         if y0 > y1:
             raise ValueError("Invalid y0 or y1")
         if y0 < 0: y0 = 0
@@ -3460,7 +3452,7 @@ cdef class NDframe:
     # 基于 IDX 的重建与批量删除
     # ========================================================
     @cython.always_allow_keywords(False)
-    def df_from_idx(self, indices):
+    def df_from_idx(self, object indices not None):
         """
         根据给定的索引列表（或集合），极速生成一个新的 NDframe。
         支持无序或重复索引。
@@ -3496,7 +3488,7 @@ cdef class NDframe:
         return new_df
 
     @cython.always_allow_keywords(False)
-    def drop_by_idx(self, indices):
+    def drop_by_idx(self, object indices not None):
         if not indices:
             return self
 
@@ -3527,8 +3519,7 @@ cdef class NDframe:
     # ========================================================
     # 纯坐标过滤 — 带参数校验的 def 包装
     # ========================================================
-    @cython.always_allow_keywords(False)
-    def filter_in_bbox(self, int x0, int y0, int x1, int y1):
+    def filter_in_bbox(self, Py_ssize_t x0, Py_ssize_t y0, Py_ssize_t x1, Py_ssize_t y1,/):
         if x0 < 0: x0 = 0
         if x1 < 0: x1 = 0
         if y0 < 0: y0 = 0
@@ -3538,30 +3529,26 @@ cdef class NDframe:
             raise ValueError(f"def filter_in_bbox invalid boundary: x0({x0})>x1({x1}) or y0({y0})>y1({y1})")
         return self._in_bbox(x0, y0, x1, y1)
 
-    @cython.always_allow_keywords(False)
-    def filter_in_x0x1(self, int x0, int x1):
+    def filter_in_x0x1(self, Py_ssize_t x0, Py_ssize_t x1,/):
         if x0 < 0: x0 = 0
         if x1 < 0: x1 = 0
         if x0 > x1:
             raise ValueError(f"x0({x0}) > x1({x1})")
         return self._in_x_range(x0, x1)
 
-    @cython.always_allow_keywords(False)
-    def filter_in_y0y1(self, int y0, int y1):
+    def filter_in_y0y1(self, Py_ssize_t y0, Py_ssize_t y1,/):
         if y0 < 0: y0 = 0
         if y1 < 0: y1 = 0
         if y0 > y1:
             raise ValueError(f"y0({y0}) > y1({y1})")
         return self._in_y_range(y0, y1)
 
-    @cython.always_allow_keywords(False)
-    def filter_greater_point(self, int x0, int y0):
+    def filter_greater_point(self, Py_ssize_t x0, Py_ssize_t y0,/):
         if x0 < 0: x0 = 0
         if y0 < 0: y0 = 0
         return self._greater_point(x0, y0)
 
-    @cython.always_allow_keywords(False)
-    def filter_less_point(self, int x1, int y1):
+    def filter_less_point(self, Py_ssize_t x1, Py_ssize_t y1,/):
         if x1 < 0: x1 = 0
         if y1 < 0: y1 = 0
         return self._less_point(x1, y1)
@@ -3683,7 +3670,7 @@ cdef class NDframe:
         return self
 
     @cython.always_allow_keywords(False)
-    def df_drops(self, list indices):
+    def df_drops(self, list indices not None):
         """删除指定索引列表的行，返回新 NDframe（保留不在这些索引的行）"""
         cdef set idx_set = set(indices)
         return self._df_drops(idx_set)
@@ -3700,8 +3687,7 @@ cdef class NDframe:
             raise IndexError(f"Index {index} out of range [0, {self.length})")
         return self._drop(index)
 
-    @cython.always_allow_keywords(False)
-    def drop_in_bbox(self, int x0, int y0, int x1, int y1):
+    def drop_in_bbox(self, Py_ssize_t x0, Py_ssize_t y0, Py_ssize_t x1, Py_ssize_t y1,/):
         if x0 < 0: x0 = 0
         if x1 < 0: x1 = 0
         if y0 < 0: y0 = 0
@@ -3711,8 +3697,7 @@ cdef class NDframe:
             raise ValueError(f"def drop_in_bbox invalid boundary: x0({x0})>x1({x1}) or y0({y0})>y1({y1})")
         return self._drop_in_bbox(x0, y0, x1, y1)
 
-    @cython.always_allow_keywords(False)
-    def merge_line(self, int width_threshold, int height_threshold, str sep=""):
+    def merge_line(self, Py_ssize_t width_threshold, Py_ssize_t height_threshold, str sep=""):
         if width_threshold < 0: width_threshold = 0
         if height_threshold < 0: height_threshold = 0
         return self._merge_line(width_threshold, height_threshold, sep)
