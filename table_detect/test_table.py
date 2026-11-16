@@ -11,6 +11,9 @@ from table_extractor import extract_table_mask_and_angle
 def process_document(img_path):
     arr = np.asarray(Image.open(img_path))
     gray = cv2.cvtColor(arr, cv2.COLOR_BGR2GRAY)
+    height, width = gray.shape[:2]
+    if height < 200 or width < 200:
+        return
 
     # 全自动完成预处理、3种版面表格提取、去噪与精准定角
     # t0 = time.time()
