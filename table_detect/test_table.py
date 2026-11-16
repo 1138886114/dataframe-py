@@ -5,7 +5,7 @@ import numpy as np
 from PIL import Image
 import cv2
 import time
-from table_extractor import extract_table_mask_and_angle, rgb_to_gray
+from table_extractor import extract_table_mask_and_angle
 
 
 def process_document(img_path):
@@ -29,10 +29,10 @@ def process_document(img_path):
         keep_header_footer=False,
     )
     print("time", time.time() - t0)
-    cv2.imwrite("../test/mask4.png", mask)
+    cv2.imwrite("../test/mask3.png", mask)
     print("angle", angle)
     return mask, angle
 
 if __name__ == "__main__":
-    img_path = "/Users/songpingwang/Desktop/touzi/4.png"
+    img_path = "/Users/songpingwang/Desktop/touzi/3.png"
     process_document(img_path)

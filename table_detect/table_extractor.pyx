@@ -13,7 +13,7 @@ cdef void _gaussian_blur_3x3_and_inv(
     float[:, :] tmp,
     int H,
     int W
-) nogil:
+) noexcept nogil:
     """3x3 可分离高斯模糊 + 反色（要求 H, W > 200）"""
     cdef float k0 = 0.23899426
     cdef float k1 = 0.52201148
@@ -28,16 +28,16 @@ cdef void _gaussian_blur_3x3_and_inv(
 
     for x in range(W):
         inv_dst[0, x] = 255 - <unsigned char>floor(
-            k0 * tmp[0, x] + k1 * tmp[0, x] + k2 * tmp[1, x] + 0.5f
+            k0 * tmp[0, x] + k1 * tmp[0, x] + k2 * tmp[1, x] + 0.5
         )
     for y in range(1, H - 1):
         for x in range(W):
             inv_dst[y, x] = 255 - <unsigned char>floor(
-                k0 * tmp[y - 1, x] + k1 * tmp[y, x] + k2 * tmp[y + 1, x] + 0.5f
+                k0 * tmp[y - 1, x] + k1 * tmp[y, x] + k2 * tmp[y + 1, x] + 0.5
             )
     for x in range(W):
         inv_dst[H - 1, x] = 255 - <unsigned char>floor(
-            k0 * tmp[H - 2, x] + k1 * tmp[H - 1, x] + k2 * tmp[H - 1, x] + 0.5f
+            k0 * tmp[H - 2, x] + k1 * tmp[H - 1, x] + k2 * tmp[H - 1, x] + 0.5
         )
 
 
@@ -50,7 +50,7 @@ cdef void _adaptive_threshold(
     int C_param,
     int H,
     int W
-) nogil:
+) noexcept nogil:
     """1D 可分离高斯自适应二值化（要求 H, W > 200 >= block_size）"""
     cdef int half = block_size // 2
     cdef double sigma = 0.3 * ((block_size - 1) * 0.5 - 1.0) + 0.8
@@ -69,7 +69,7 @@ cdef void _adaptive_threshold(
     # 横向 1D 卷积
     for y in range(H):
         for x in range(half):
-            acc = 0.0f
+            acc = 0.0
             for i in range(block_size):
                 xx = x + i - half
                 if xx < 0: xx = 0
@@ -77,13 +77,13 @@ cdef void _adaptive_threshold(
             tmp_buf[y, x] = acc
 
         for x in range(half, W - half):
-            acc = 0.0f
+            acc = 0.0
             for i in range(block_size):
                 acc += kern[i] * inv_img[y, x + i - half]
             tmp_buf[y, x] = acc
 
         for x in range(W - half, W):
-            acc = 0.0f
+            acc = 0.0
             for i in range(block_size):
                 xx = x + i - half
                 if xx >= W: xx = W - 1
@@ -93,30 +93,30 @@ cdef void _adaptive_threshold(
     # 纵向 1D 卷积 + 阈值化
     for y in range(half):
         for x in range(W):
-            acc = 0.0f
+            acc = 0.0
             for i in range(block_size):
                 yy = y + i - half
                 if yy < 0: yy = 0
                 acc += kern[i] * tmp_buf[yy, x]
-            th = <int>floor(acc + 0.5f) - C_param
+            th = <int>floor(acc + 0.5) - C_param
             binary_out[y, x] = 255 if inv_img[y, x] > th else 0
 
     for y in range(half, H - half):
         for x in range(W):
-            acc = 0.0f
+            acc = 0.0
             for i in range(block_size):
                 acc += kern[i] * tmp_buf[y + i - half, x]
-            th = <int>floor(acc + 0.5f) - C_param
+            th = <int>floor(acc + 0.5) - C_param
             binary_out[y, x] = 255 if inv_img[y, x] > th else 0
 
     for y in range(H - half, H):
         for x in range(W):
-            acc = 0.0f
+            acc = 0.0
             for i in range(block_size):
                 yy = y + i - half
                 if yy >= H: yy = H - 1
                 acc += kern[i] * tmp_buf[yy, x]
-            th = <int>floor(acc + 0.5f) - C_param
+            th = <int>floor(acc + 0.5) - C_param
             binary_out[y, x] = 255 if inv_img[y, x] > th else 0
 
 
@@ -131,7 +131,7 @@ cdef void _morph_open_line(
     int W,
     int tol_y,
     int tol_x
-) nogil:
+) noexcept nogil:
     cdef int min_dy = 0, max_dy = 0, min_dx = 0, max_dx = 0
     cdef int k, y, x, yy, xx, ty, tx, keep, matched
     cdef int y_start, y_end, x_start, x_end
@@ -211,7 +211,7 @@ cdef void _run_angle(
     int H, int W,
     double angle_deg,
     int tolerance
-) nogil:
+) noexcept nogil:
     cdef double tan_a = tan(angle_deg * (3.141592653589793 / 180.0))
     cdef int idx, d
 
@@ -349,7 +349,7 @@ cdef void _eval_grouped_normal_projection(
     double angle_deg,
     double *out_eh,
     double *out_ev
-) nogil:
+) noexcept nogil:
     cdef double rad = angle_deg * (3.141592653589793 / 180.0)
     cdef double c = cos(rad)
     cdef double s = sin(rad)
