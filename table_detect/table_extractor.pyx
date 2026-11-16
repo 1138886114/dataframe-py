@@ -4,7 +4,7 @@
 # cython: cdivision=True
 
 import numpy as np
-from libc.math cimport tan, floor, exp
+from libc.math cimport tan, sin, cos, floor, exp, fabs
 
 ctypedef fused img_t:
     unsigned char
@@ -13,7 +13,7 @@ ctypedef fused img_t:
 
 
 def rgb_to_gray(unsigned char[:, :, :] img, bint is_bgr=False):
-    """可选：RGB/BGR 转 uint8 灰度图（替代 cv2.cvtColor）"""
+    """RGB/BGR 转 uint8 灰度图（替代 cv2.cvtColor）"""
     cdef int H = img.shape[0]
     cdef int W = img.shape[1]
     out_np = np.empty((H, W), dtype=np.uint8)
@@ -131,20 +131,29 @@ cdef void _morph_open_line(
     int tol_y,
     int tol_x
 ) nogil:
+    """
+    改进版稀疏开运算：
+    1. 中心点 (y, x) 严格匹配，不参与容差 -> 背景 1 次判断直接退出，且线条绝不向外膨胀加粗
+    2. 其余偏移点支持可选法向容差 (tol_y / tol_x)
+    """
     cdef int y, x, k, yy, xx, ty, tx, keep, matched
 
     for y in range(H):
         for x in range(W):
+            if img[y, x] == 0:
+                eroded_buf[y, x] = 0
+                continue
+
             keep = 1
-            for k in range(k_len):
+            for k in range(1, k_len):
                 yy = y + dy[k]
                 xx = x + dx[k]
                 if yy < 0 or yy >= H or xx < 0 or xx >= W:
                     keep = 0
                     break
                 if img[yy, xx] == 0:
-                    matched = 0
                     if tol_y > 0:
+                        matched = 0
                         for ty in range(1, tol_y + 1):
                             if yy - ty >= 0 and img[yy - ty, xx] > 0:
                                 matched = 1
@@ -152,7 +161,11 @@ cdef void _morph_open_line(
                             if yy + ty < H and img[yy + ty, xx] > 0:
                                 matched = 1
                                 break
+                        if matched == 0:
+                            keep = 0
+                            break
                     elif tol_x > 0:
+                        matched = 0
                         for tx in range(1, tol_x + 1):
                             if xx - tx >= 0 and img[yy, xx - tx] > 0:
                                 matched = 1
@@ -160,7 +173,10 @@ cdef void _morph_open_line(
                             if xx + tx < W and img[yy, xx + tx] > 0:
                                 matched = 1
                                 break
-                    if matched == 0:
+                        if matched == 0:
+                            keep = 0
+                            break
+                    else:
                         keep = 0
                         break
             eroded_buf[y, x] = keep
@@ -186,10 +202,16 @@ cdef void _run_angle(
     double angle_deg,
     int tolerance
 ) nogil:
+    """
+    修复 P0 符号 Bug：顺时针偏转 angle_deg > 0 时
+    - 横线向右下倾：dy = +d * tan(angle)
+    - 竖线向左下倾：dx = -d * tan(angle)
+    """
     cdef double deg2rad = 3.141592653589793 / 180.0
     cdef double tan_a = tan(angle_deg * deg2rad)
     cdef int idx, d
 
+    # 横线核（从中心向外排序）
     h_dx[0] = 0
     h_dy[0] = 0
     idx = 1
@@ -202,15 +224,16 @@ cdef void _run_angle(
         idx += 1
     _morph_open_line(bin_img, out_h, eroded_buf, h_dy, h_dx, h_klen, H, W, tolerance, 0)
 
+    # 竖线核（符号取反：dx = -d * tan_a）
     v_dy[0] = 0
     v_dx[0] = 0
     idx = 1
     for d in range(1, v_half + 1):
         v_dy[idx] = d
-        v_dx[idx] = <int>floor(d * tan_a + 0.5)
+        v_dx[idx] = <int>floor(-d * tan_a + 0.5)
         idx += 1
         v_dy[idx] = -d
-        v_dx[idx] = <int>floor(-d * tan_a + 0.5)
+        v_dx[idx] = <int>floor(d * tan_a + 0.5)
         idx += 1
     _morph_open_line(bin_img, out_v, eroded_buf, v_dy, v_dx, v_klen, H, W, 0, tolerance)
 
@@ -223,13 +246,17 @@ cdef int _filter_components(
     int[:] queue,
     int H,
     int W,
-    int min_header_w,
-    int min_header_h
+    int min_inter_span_x,
+    int min_inter_span_y,
+    bint allow_long_lines,
+    int min_long_w,
+    int min_long_h
 ) nogil:
     """
-    8-连通域拓扑过滤：
-    保留“存在横竖线交叉的网格（表格）”或“超长独立线条（页眉/页脚）”
-    彻底消除大号文字残留的孤立笔画，同时返回有效连通域总数 n_kept
+    强拓扑过滤：
+    1. 表格判断：必须既有横线又有竖线，且交叉点分布跨度 (inter_span_x, inter_span_y) 满足多行多列结构，
+       彻底排除单拐角 L/T/+ 形文字笔画
+    2. 长线判断（如页眉页脚）：仅当 allow_long_lines=True 且跨度达到阈值时保留
     """
     cdef int dy8[8]
     cdef int dx8[8]
@@ -244,7 +271,8 @@ cdef int _filter_components(
 
     cdef int y, x, head, tail, pos, cy, cx, ny, nx, d, i
     cdef int min_y, max_y, min_x, max_x, bbox_w, bbox_h
-    cdef int intersections, has_h, has_v, keep
+    cdef int inter_min_y, inter_max_y, inter_min_x, inter_max_x
+    cdef int intersections, keep
     cdef int kept_id = 0
     cdef int tmp_id = -1
 
@@ -259,9 +287,9 @@ cdef int _filter_components(
 
                 min_y = y; max_y = y
                 min_x = x; max_x = x
+                inter_min_y = H; inter_max_y = -1
+                inter_min_x = W; inter_max_x = -1
                 intersections = 0
-                has_h = 0
-                has_v = 0
 
                 while head < tail:
                     pos = queue[head]
@@ -274,12 +302,12 @@ cdef int _filter_components(
                     if cx < min_x: min_x = cx
                     if cx > max_x: max_x = cx
 
-                    if out_h[cy, cx] > 0:
-                        has_h = 1
-                    if out_v[cy, cx] > 0:
-                        has_v = 1
                     if out_h[cy, cx] > 0 and out_v[cy, cx] > 0:
                         intersections += 1
+                        if cy < inter_min_y: inter_min_y = cy
+                        if cy > inter_max_y: inter_max_y = cy
+                        if cx < inter_min_x: inter_min_x = cx
+                        if cx > inter_max_x: inter_max_x = cx
 
                     for d in range(8):
                         ny = cy + dy8[d]
@@ -293,12 +321,14 @@ cdef int _filter_components(
                 bbox_w = max_x - min_x + 1
                 bbox_h = max_y - min_y + 1
 
-                # 判定是否为有效表格或页眉/页脚横线
                 keep = 0
-                if has_h and has_v and intersections >= 1:
-                    keep = 1
-                elif bbox_w >= min_header_w or bbox_h >= min_header_h:
-                    keep = 1
+                if intersections >= 2:
+                    if (inter_max_x - inter_min_x >= min_inter_span_x and
+                            inter_max_y - inter_min_y >= min_inter_span_y):
+                        keep = 1
+                if keep == 0 and allow_long_lines:
+                    if bbox_w >= min_long_w or bbox_h >= min_long_h:
+                        keep = 1
 
                 if keep:
                     kept_id += 1
@@ -316,24 +346,31 @@ cdef int _filter_components(
     return kept_id
 
 
-cdef double _eval_grouped_projection_energy(
+cdef void _eval_grouped_normal_projection(
     int[:] h_ys, int[:] h_xs, int[:] h_offsets,
     int[:] v_ys, int[:] v_xs, int[:] v_offsets,
     int n_kept,
-    int[:] hist, int hist_len, int offset,
+    double[:] hist, int hist_len, int offset,
     int H, int W,
-    double angle_deg
+    double angle_deg,
+    double *out_eh,
+    double *out_ev
 ) nogil:
     """
-    分连通域独立计算投影直方图能量并累加，彻底杜绝并排/堆叠多表跨表伪对齐
+    法向参数化 + 软投票 + 分连通域独立投影
+    横线：b = y * cos(θ) - x * sin(θ)
+    竖线：b = x * cos(θ) + y * sin(θ)
     """
     cdef double deg2rad = 3.141592653589793 / 180.0
-    cdef double tan_a = tan(angle_deg * deg2rad)
-    cdef int cid, i, b, start, end
-    cdef int h_span = H + 2 * offset + 2
-    cdef int v_span = W + 2 * offset + 2
-    cdef double energy = 0.0
-    cdef double c
+    cdef double rad = angle_deg * deg2rad
+    cdef double c = cos(rad)
+    cdef double s = sin(rad)
+    cdef int cid, i, b0, start, end
+    cdef double val, frac, hv
+    cdef int h_span = H + 2 * offset + 4
+    cdef int v_span = W + 2 * offset + 4
+    cdef double eh = 0.0
+    cdef double ev = 0.0
 
     if h_span > hist_len:
         h_span = hist_len
@@ -341,54 +378,87 @@ cdef double _eval_grouped_projection_energy(
         v_span = hist_len
 
     for cid in range(1, n_kept + 1):
-        # 该表格/横线自身的横线投影
         start = h_offsets[cid]
         end = h_offsets[cid + 1]
         if end > start:
             for i in range(h_span):
-                hist[i] = 0
+                hist[i] = 0.0
             for i in range(start, end):
-                b = offset + <int>floor(h_ys[i] - h_xs[i] * tan_a + 0.5)
-                if 0 <= b < h_span:
-                    hist[b] += 1
+                val = offset + h_ys[i] * c - h_xs[i] * s
+                b0 = <int>floor(val)
+                frac = val - b0
+                if 0 <= b0 and b0 + 1 < h_span:
+                    hist[b0] += 1.0 - frac
+                    hist[b0 + 1] += frac
             for i in range(h_span):
-                if hist[i] > 0:
-                    c = <double>hist[i]
-                    energy += c * c
+                hv = hist[i]
+                if hv > 0.0:
+                    eh += hv * hv
 
-        # 该表格自身的竖线投影
         start = v_offsets[cid]
         end = v_offsets[cid + 1]
         if end > start:
             for i in range(v_span):
-                hist[i] = 0
+                hist[i] = 0.0
             for i in range(start, end):
-                b = offset + <int>floor(v_xs[i] + v_ys[i] * tan_a + 0.5)
-                if 0 <= b < v_span:
-                    hist[b] += 1
+                val = offset + v_xs[i] * c + v_ys[i] * s
+                b0 = <int>floor(val)
+                frac = val - b0
+                if 0 <= b0 and b0 + 1 < v_span:
+                    hist[b0] += 1.0 - frac
+                    hist[b0 + 1] += frac
             for i in range(v_span):
-                if hist[i] > 0:
-                    c = <double>hist[i]
-                    energy += c * c
+                hv = hist[i]
+                if hv > 0.0:
+                    ev += hv * hv
 
-    return energy
+    out_eh[0] = eh
+    out_ev[0] = ev
+
+
+cdef double _parabolic_refine(double[:] arr, int n, int idx, double start_ang, double step) nogil:
+    cdef double y0, y1, y2, denom, delta
+    cdef double ang = start_ang + idx * step
+    if idx <= 0 or idx >= n - 1:
+        return ang
+    y0 = arr[idx - 1]
+    y1 = arr[idx]
+    y2 = arr[idx + 1]
+    denom = y0 - 2.0 * y1 + y2
+    if fabs(denom) < 1e-12:
+        return ang
+    delta = 0.5 * (y0 - y2) / denom
+    if delta < -0.5:
+        delta = -0.5
+    elif delta > 0.5:
+        delta = 0.5
+    return ang + delta * step
 
 
 def extract_table_mask_and_angle(
     img_t[:, :] gray_img,
     double max_angle=10.0,
-    double coarse_step=2.0,
-    int tolerance=1,
+    double coarse_step=1.5,
+    int tolerance=0,
     int block_size=15,
-    int C_param=-2
+    int C_param=-2,
+    bint keep_header_footer=True
 ):
     """
-    适配多表堆叠、并排窄表、页眉页脚与文本干扰的全自动表格提取（无 OpenCV）
+    全自动表格提取与精定角（无 OpenCV）：
+    Stage 1: 多角度形态学候选线提取（默认 tolerance=0，中心严格匹配）
+    Stage 2: 表格拓扑过滤 + 横竖分离的法向软投票分连通域投影 + 抛物线亚步长拟合定角
+    Stage 3: 仅用精定角 best_angle 单角度重提取，彻底消除跨角度伪线与伪交点
+
+    参数:
+        gray_img: 二维灰度图 (uint8 / uint32)
+        max_angle: 最大扫描倾斜角（正负对称）
+        coarse_step: 第一阶段扫描角度步长（默认 1.5°）
+        tolerance: 容差（默认 0，线条最锐利；若输入极细 1px 线可设为 1）
+        keep_header_footer: 最终 mask 是否保留同倾角的页眉/页脚长线（>= 0.55*W）
 
     返回:
-        (mask, angle):
-            mask  -> np.ndarray(uint8), 过滤文字与噪点后的完整表格+页眉页脚掩膜
-            angle -> float, 图像顺时针偏转角度（度）
+        (mask, angle): 最终干净的表格掩膜 与 精确顺时针偏转角度（度）
     """
     cdef int H = gray_img.shape[0]
     cdef int W = gray_img.shape[1]
@@ -399,7 +469,6 @@ def extract_table_mask_and_angle(
     if block_size % 2 == 0:
         block_size += 1
 
-    # 1. 非对称自适应线长（兼顾 3~5 行矮表竖线与并排窄表横线）
     cdef int min_hw = H if H < W else W
     cdef int h_len = W // 28
     cdef int v_len = min_hw // 35
@@ -415,7 +484,6 @@ def extract_table_mask_and_angle(
     cdef int h_klen = 2 * h_half + 1
     cdef int v_klen = 2 * v_half + 1
 
-    # 分配内存视图缓冲
     blurred_np = np.empty((H, W), dtype=np.uint8)
     inv_np = np.empty((H, W), dtype=np.uint8)
     bin_np = np.empty((H, W), dtype=np.uint8)
@@ -431,7 +499,6 @@ def extract_table_mask_and_angle(
     cdef unsigned char[:, :] bin_img = bin_np
     cdef double[:, :] tmp_buf = tmp_f_np
     cdef double[:] kern = kern_np
-
     cdef unsigned char[:, :] out_h = out_h_np
     cdef unsigned char[:, :] out_v = out_v_np
     cdef unsigned char[:, :] eroded_buf = eroded_np
@@ -450,15 +517,14 @@ def extract_table_mask_and_angle(
     cdef int n_fg = 0
     cdef double ang
     if coarse_step <= 0:
-        coarse_step = 2.0
+        coarse_step = 1.5
     max_steps = <int>floor(max_angle / coarse_step)
 
+    # ---------------- Stage 1: 预处理 + 多角度候选提取 ----------------
     with nogil:
-        # 预处理
         _gaussian_blur_3x3(gray_img, blurred, tmp_buf, H, W)
         _adaptive_threshold_inv(blurred, bin_img, inv_buf, tmp_buf, kern, block_size, C_param, H, W)
 
-        # 多角度开运算
         _run_angle(bin_img, out_h, out_v, eroded_buf,
                    h_dy, h_dx, h_half, h_klen, v_dy, v_dx, v_half, v_klen,
                    H, W, 0.0, tolerance)
@@ -480,7 +546,6 @@ def extract_table_mask_and_angle(
                        h_dy, h_dx, h_half, h_klen, v_dy, v_dx, v_half, v_klen,
                        H, W, -max_angle, tolerance)
 
-        # 合并候选前景并计数
         for y in range(H):
             for x in range(W):
                 if out_h[y, x] > 0 or out_v[y, x] > 0:
@@ -490,24 +555,38 @@ def extract_table_mask_and_angle(
     if n_fg == 0:
         return mask_np, 0.0
 
-    # 2. 8-连通域过滤（剔除孤立文字笔画，分离每个表格与页眉页脚）
+    # ---------------- Stage 2: 强表格过滤 + 分离精定角 ----------------
     labels_np = np.zeros((H, W), dtype=np.int32)
     queue_np = np.empty(n_fg, dtype=np.int32)
     cdef int[:, :] labels = labels_np
     cdef int[:] queue = queue_np
-    cdef int min_header_w = <int>(0.25 * W)
-    cdef int min_header_h = <int>(0.35 * H)
-    cdef int n_kept
+    cdef int min_inter_x = 15
+    cdef int min_inter_y = 12
+    cdef int min_long_w = <int>(0.55 * W)
+    cdef int min_long_h = <int>(0.55 * H)
+    cdef int n_kept = 0
 
     with nogil:
+        # 先仅保留真正的表格网格（禁止长横线参与，防止下划线干扰）
         n_kept = _filter_components(
-            mask, out_h, out_v, labels, queue, H, W, min_header_w, min_header_h
+            mask, out_h, out_v, labels, queue, H, W,
+            min_inter_x, min_inter_y, False, min_long_w, min_long_h
         )
 
+    # 若页面完全没有交叉表格，再尝试回退到超长直线（如纯页眉/页脚）
     if n_kept == 0:
-        return mask_np, 0.0
+        with nogil:
+            for y in range(H):
+                for x in range(W):
+                    if out_h[y, x] > 0 or out_v[y, x] > 0:
+                        mask[y, x] = 255
+            n_kept = _filter_components(
+                mask, out_h, out_v, labels, queue, H, W,
+                min_inter_x, min_inter_y, True, min_long_w, min_long_h
+            )
+        if n_kept == 0:
+            return mask_np, 0.0
 
-    # 3. CSR 分组收集锐利骨架像素（bin_img & out_h/out_v）
     h_counts_np = np.zeros(n_kept + 2, dtype=np.int32)
     v_counts_np = np.zeros(n_kept + 2, dtype=np.int32)
     h_offsets_np = np.zeros(n_kept + 2, dtype=np.int32)
@@ -521,7 +600,6 @@ def extract_table_mask_and_angle(
     cdef int[:] v_offsets = v_offsets_np
     cdef int[:] h_cursor = h_cursor_np
     cdef int[:] v_cursor = v_cursor_np
-
     cdef int cid, p, total_h, total_v
 
     with nogil:
@@ -558,14 +636,22 @@ def extract_table_mask_and_angle(
     cdef int[:] v_xs = v_xs_np
 
     cdef int max_hw = H if H > W else W
-    cdef int offset = <int>floor(max_hw * tan(max_angle * 3.141592653589793 / 180.0)) + 4
+    cdef int offset = <int>floor(max_hw * sin(max_angle * 3.141592653589793 / 180.0)) + 4
     cdef int hist_len = max_hw + 2 * offset + 8
-    hist_np = np.empty(hist_len, dtype=np.int32)
-    cdef int[:] hist = hist_np
+    hist_np = np.empty(hist_len, dtype=np.float64)
+    cdef double[:] hist = hist_np
 
-    cdef double best_angle = 0.0
-    cdef double best_energy = -1.0
-    cdef double e, fine_start, fine_end
+    cdef double proj_step = 0.2
+    cdef int n_proj = <int>floor((2.0 * max_angle) / proj_step + 0.5) + 1
+    eh_arr_np = np.empty(n_proj, dtype=np.float64)
+    ev_arr_np = np.empty(n_proj, dtype=np.float64)
+    cdef double[:] eh_arr = eh_arr_np
+    cdef double[:] ev_arr = ev_arr_np
+
+    cdef int m, idx_h = 0, idx_v = 0
+    cdef double eh_val = 0.0, ev_val = 0.0
+    cdef double peak_eh = -1.0, peak_ev = -1.0
+    cdef double angle_h = 0.0, angle_v = 0.0, best_angle = 0.0
 
     with nogil:
         for y in range(H):
@@ -583,48 +669,65 @@ def extract_table_mask_and_angle(
                         v_ys[p] = y
                         v_xs[p] = x
 
-        # 4. 分连通域独立投影定角（0.2° 粗扫 + 0.05° 精调）
-        ang = -max_angle
-        while ang <= max_angle + 1e-6:
-            e = _eval_grouped_projection_energy(
+        for m in range(n_proj):
+            ang = -max_angle + m * proj_step
+            _eval_grouped_normal_projection(
                 h_ys, h_xs, h_offsets, v_ys, v_xs, v_offsets,
-                n_kept, hist, hist_len, offset, H, W, ang
+                n_kept, hist, hist_len, offset, H, W, ang, &eh_val, &ev_val
             )
-            if e > best_energy:
-                best_energy = e
-                best_angle = ang
-            ang += 0.2
+            eh_arr[m] = eh_val
+            ev_arr[m] = ev_val
+            if eh_val > peak_eh:
+                peak_eh = eh_val
+                idx_h = m
+            if ev_val > peak_ev:
+                peak_ev = ev_val
+                idx_v = m
 
-        fine_start = best_angle - 0.3
-        if fine_start < -max_angle:
-            fine_start = -max_angle
-        fine_end = best_angle + 0.3
-        if fine_end > max_angle:
-            fine_end = max_angle
+        angle_h = _parabolic_refine(eh_arr, n_proj, idx_h, -max_angle, proj_step)
+        angle_v = _parabolic_refine(ev_arr, n_proj, idx_v, -max_angle, proj_step)
 
-        ang = fine_start
-        while ang <= fine_end + 1e-6:
-            e = _eval_grouped_projection_energy(
-                h_ys, h_xs, h_offsets, v_ys, v_xs, v_offsets,
-                n_kept, hist, hist_len, offset, H, W, ang
+        if peak_eh <= 0.0 and peak_ev <= 0.0:
+            best_angle = 0.0
+        elif peak_eh <= 0.0:
+            best_angle = angle_v
+        elif peak_ev <= 0.0:
+            best_angle = angle_h
+        elif fabs(angle_h - angle_v) <= 1.0:
+            best_angle = (peak_eh * angle_h + peak_ev * angle_v) / (peak_eh + peak_ev)
+        else:
+            # 存在轻微差异时，以高能量（更长、更多线条）的主导方向为准
+            best_angle = angle_h if peak_eh >= peak_ev else angle_v
+
+    # ---------------- Stage 3: 精定角单角度重提取（彻底去除跨角度伪线条） ----------------
+    cdef int n_fg3 = 0
+    with nogil:
+        for y in range(H):
+            for x in range(W):
+                out_h[y, x] = 0
+                out_v[y, x] = 0
+                mask[y, x] = 0
+                labels[y, x] = 0
+
+        _run_angle(bin_img, out_h, out_v, eroded_buf,
+                   h_dy, h_dx, h_half, h_klen, v_dy, v_dx, v_half, v_klen,
+                   H, W, best_angle, tolerance)
+
+        for y in range(H):
+            for x in range(W):
+                if out_h[y, x] > 0 or out_v[y, x] > 0:
+                    mask[y, x] = 255
+                    n_fg3 += 1
+
+    if n_fg3 > n_fg:
+        queue_np = np.empty(n_fg3, dtype=np.int32)
+        queue = queue_np
+
+    if n_fg3 > 0:
+        with nogil:
+            _filter_components(
+                mask, out_h, out_v, labels, queue, H, W,
+                min_inter_x, min_inter_y, keep_header_footer, min_long_w, min_long_h
             )
-            if e > best_energy:
-                best_energy = e
-                best_angle = ang
-            ang += 0.05
 
     return mask_np, round(best_angle, 2)
-
-
-import numpy as np
-from PIL import Image
-from table_extractor import extract_table_mask_and_angle, rgb_to_gray
-
-
-def process_document(img_path):
-    arr = np.asarray(Image.open(img_path))
-    gray = rgb_to_gray(arr[:, :, :3]) if arr.ndim == 3 else arr
-
-    # 全自动完成预处理、3种版面表格提取、去噪与精准定角
-    mask, angle = extract_table_mask_and_angle(gray, max_angle=10.0)
-    return mask, angle
