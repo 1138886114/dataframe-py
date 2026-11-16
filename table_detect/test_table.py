@@ -29,10 +29,10 @@ def process_document(img_path):
         keep_header_footer=False,
     )
     print("time", time.time() - t0)
-    cv2.imwrite("../test/mask2.png", mask)
+    cv2.imwrite("../test/mask4.png", mask)
     print("angle", angle)
     return mask, angle
 
 if __name__ == "__main__":
-    img_path = "/Users/songpingwang/Desktop/touzi/2.png"
+    img_path = "/Users/songpingwang/Desktop/touzi/4.png"
     process_document(img_path)

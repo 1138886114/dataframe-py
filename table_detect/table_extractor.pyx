@@ -6,117 +6,118 @@
 import numpy as np
 from libc.math cimport tan, sin, cos, floor, exp, fabs
 
-ctypedef fused img_t:
-    unsigned char
-    unsigned int
-    int
 
-
-def rgb_to_gray(unsigned char[:, :, :] img, bint is_bgr=False):
-    """RGB/BGR 转 uint8 灰度图（替代 cv2.cvtColor）"""
-    cdef int H = img.shape[0]
-    cdef int W = img.shape[1]
-    out_np = np.empty((H, W), dtype=np.uint8)
-    cdef unsigned char[:, :] out = out_np
-    cdef int y, x
-    cdef double v
-
-    with nogil:
-        for y in range(H):
-            for x in range(W):
-                if is_bgr:
-                    v = 0.114 * img[y, x, 0] + 0.587 * img[y, x, 1] + 0.299 * img[y, x, 2]
-                else:
-                    v = 0.299 * img[y, x, 0] + 0.587 * img[y, x, 1] + 0.114 * img[y, x, 2]
-                if v > 255.0:
-                    v = 255.0
-                out[y, x] = <unsigned char>floor(v + 0.5)
-    return out_np
-
-
-cdef void _gaussian_blur_3x3(
-    img_t[:, :] src,
-    unsigned char[:, :] dst,
-    double[:, :] tmp,
+cdef void _gaussian_blur_3x3_and_inv(
+    unsigned char[:, :] src,
+    unsigned char[:, :] inv_dst,
+    float[:, :] tmp,
     int H,
     int W
 ) nogil:
-    cdef double k0 = 0.23899426
-    cdef double k1 = 0.52201148
-    cdef double k2 = 0.23899426
-    cdef int y, x, xl, xr, yu, yd
-    cdef double val
+    """3x3 可分离高斯模糊 + 反色（要求 H, W > 200）"""
+    cdef float k0 = 0.23899426
+    cdef float k1 = 0.52201148
+    cdef float k2 = 0.23899426
+    cdef int y, x
 
     for y in range(H):
+        tmp[y, 0] = k0 * src[y, 0] + k1 * src[y, 0] + k2 * src[y, 1]
+        for x in range(1, W - 1):
+            tmp[y, x] = k0 * src[y, x - 1] + k1 * src[y, x] + k2 * src[y, x + 1]
+        tmp[y, W - 1] = k0 * src[y, W - 2] + k1 * src[y, W - 1] + k2 * src[y, W - 1]
+
+    for x in range(W):
+        inv_dst[0, x] = 255 - <unsigned char>floor(
+            k0 * tmp[0, x] + k1 * tmp[0, x] + k2 * tmp[1, x] + 0.5f
+        )
+    for y in range(1, H - 1):
         for x in range(W):
-            xl = x - 1 if x > 0 else 0
-            xr = x + 1 if x + 1 < W else W - 1
-            tmp[y, x] = k0 * src[y, xl] + k1 * src[y, x] + k2 * src[y, xr]
-
-    for y in range(H):
-        yu = y - 1 if y > 0 else 0
-        yd = y + 1 if y + 1 < H else H - 1
-        for x in range(W):
-            val = k0 * tmp[yu, x] + k1 * tmp[y, x] + k2 * tmp[yd, x]
-            if val < 0.0:
-                val = 0.0
-            elif val > 255.0:
-                val = 255.0
-            dst[y, x] = <unsigned char>floor(val + 0.5)
+            inv_dst[y, x] = 255 - <unsigned char>floor(
+                k0 * tmp[y - 1, x] + k1 * tmp[y, x] + k2 * tmp[y + 1, x] + 0.5f
+            )
+    for x in range(W):
+        inv_dst[H - 1, x] = 255 - <unsigned char>floor(
+            k0 * tmp[H - 2, x] + k1 * tmp[H - 1, x] + k2 * tmp[H - 1, x] + 0.5f
+        )
 
 
-cdef void _adaptive_threshold_inv(
-    unsigned char[:, :] gray,
+cdef void _adaptive_threshold(
+    unsigned char[:, :] inv_img,
     unsigned char[:, :] binary_out,
-    unsigned char[:, :] inv_buf,
-    double[:, :] tmp_buf,
-    double[:] kern,
+    float[:, :] tmp_buf,
+    float[:] kern,
     int block_size,
     int C_param,
     int H,
     int W
 ) nogil:
+    """1D 可分离高斯自适应二值化（要求 H, W > 200 >= block_size）"""
     cdef int half = block_size // 2
     cdef double sigma = 0.3 * ((block_size - 1) * 0.5 - 1.0) + 0.8
     cdef double s = 0.0
+    cdef double d_val
+    cdef float acc
     cdef int i, y, x, xx, yy, th
-    cdef double acc
 
     for i in range(block_size):
-        acc = <double>(i - half)
-        kern[i] = exp(-(acc * acc) / (2.0 * sigma * sigma))
+        d_val = <double>(i - half)
+        kern[i] = <float>exp(-(d_val * d_val) / (2.0 * sigma * sigma))
         s += kern[i]
     for i in range(block_size):
-        kern[i] /= s
+        kern[i] = <float>(kern[i] / s)
 
+    # 横向 1D 卷积
     for y in range(H):
-        for x in range(W):
-            inv_buf[y, x] = 255 - gray[y, x]
-
-    for y in range(H):
-        for x in range(W):
-            acc = 0.0
+        for x in range(half):
+            acc = 0.0f
             for i in range(block_size):
                 xx = x + i - half
-                if xx < 0:
-                    xx = 0
-                elif xx >= W:
-                    xx = W - 1
-                acc += kern[i] * inv_buf[y, xx]
+                if xx < 0: xx = 0
+                acc += kern[i] * inv_img[y, xx]
             tmp_buf[y, x] = acc
 
-    for y in range(H):
+        for x in range(half, W - half):
+            acc = 0.0f
+            for i in range(block_size):
+                acc += kern[i] * inv_img[y, x + i - half]
+            tmp_buf[y, x] = acc
+
+        for x in range(W - half, W):
+            acc = 0.0f
+            for i in range(block_size):
+                xx = x + i - half
+                if xx >= W: xx = W - 1
+                acc += kern[i] * inv_img[y, xx]
+            tmp_buf[y, x] = acc
+
+    # 纵向 1D 卷积 + 阈值化
+    for y in range(half):
         for x in range(W):
-            acc = 0.0
+            acc = 0.0f
             for i in range(block_size):
                 yy = y + i - half
-                if yy < 0:
-                    yy = 0
-                elif yy >= H:
-                    yy = H - 1
+                if yy < 0: yy = 0
                 acc += kern[i] * tmp_buf[yy, x]
-            th = <int>floor(acc + 0.5) - C_param
-            binary_out[y, x] = 255 if inv_buf[y, x] > th else 0
+            th = <int>floor(acc + 0.5f) - C_param
+            binary_out[y, x] = 255 if inv_img[y, x] > th else 0
+
+    for y in range(half, H - half):
+        for x in range(W):
+            acc = 0.0f
+            for i in range(block_size):
+                acc += kern[i] * tmp_buf[y + i - half, x]
+            th = <int>floor(acc + 0.5f) - C_param
+            binary_out[y, x] = 255 if inv_img[y, x] > th else 0
+
+    for y in range(H - half, H):
+        for x in range(W):
+            acc = 0.0f
+            for i in range(block_size):
+                yy = y + i - half
+                if yy >= H: yy = H - 1
+                acc += kern[i] * tmp_buf[yy, x]
+            th = <int>floor(acc + 0.5f) - C_param
+            binary_out[y, x] = 255 if inv_img[y, x] > th else 0
 
 
 cdef void _morph_open_line(
@@ -131,64 +132,73 @@ cdef void _morph_open_line(
     int tol_y,
     int tol_x
 ) nogil:
-    """
-    改进版稀疏开运算：
-    1. 中心点 (y, x) 严格匹配，不参与容差 -> 背景 1 次判断直接退出，且线条绝不向外膨胀加粗
-    2. 其余偏移点支持可选法向容差 (tol_y / tol_x)
-    """
-    cdef int y, x, k, yy, xx, ty, tx, keep, matched
+    cdef int min_dy = 0, max_dy = 0, min_dx = 0, max_dx = 0
+    cdef int k, y, x, yy, xx, ty, tx, keep, matched
+    cdef int y_start, y_end, x_start, x_end
 
-    for y in range(H):
-        for x in range(W):
-            if img[y, x] == 0:
-                eroded_buf[y, x] = 0
-                continue
+    for k in range(k_len):
+        if dy[k] < min_dy: min_dy = dy[k]
+        if dy[k] > max_dy: max_dy = dy[k]
+        if dx[k] < min_dx: min_dx = dx[k]
+        if dx[k] > max_dx: max_dx = dx[k]
 
-            keep = 1
-            for k in range(1, k_len):
-                yy = y + dy[k]
-                xx = x + dx[k]
-                if yy < 0 or yy >= H or xx < 0 or xx >= W:
-                    keep = 0
-                    break
-                if img[yy, xx] == 0:
-                    if tol_y > 0:
-                        matched = 0
-                        for ty in range(1, tol_y + 1):
-                            if yy - ty >= 0 and img[yy - ty, xx] > 0:
-                                matched = 1
-                                break
-                            if yy + ty < H and img[yy + ty, xx] > 0:
-                                matched = 1
-                                break
-                        if matched == 0:
-                            keep = 0
-                            break
-                    elif tol_x > 0:
-                        matched = 0
-                        for tx in range(1, tol_x + 1):
-                            if xx - tx >= 0 and img[yy, xx - tx] > 0:
-                                matched = 1
-                                break
-                            if xx + tx < W and img[yy, xx + tx] > 0:
-                                matched = 1
-                                break
-                        if matched == 0:
-                            keep = 0
-                            break
-                    else:
+    y_start = -min_dy
+    y_end = H - max_dy
+    x_start = -min_dx
+    x_end = W - max_dx
+
+    if tol_y == 0 and tol_x == 0:
+        for y in range(y_start, y_end):
+            for x in range(x_start, x_end):
+                if img[y, x] == 0:
+                    continue
+                keep = 1
+                for k in range(1, k_len):
+                    if img[y + dy[k], x + dx[k]] == 0:
                         keep = 0
                         break
-            eroded_buf[y, x] = keep
-
-    for y in range(H):
-        for x in range(W):
-            if eroded_buf[y, x] != 0:
-                for k in range(k_len):
+                if keep:
+                    eroded_buf[y, x] = 1
+    else:
+        for y in range(y_start, y_end):
+            for x in range(x_start, x_end):
+                if img[y, x] == 0:
+                    continue
+                keep = 1
+                for k in range(1, k_len):
                     yy = y + dy[k]
                     xx = x + dx[k]
-                    if 0 <= yy < H and 0 <= xx < W:
-                        out[yy, xx] = 255
+                    if img[yy, xx] == 0:
+                        matched = 0
+                        if tol_y > 0:
+                            for ty in range(1, tol_y + 1):
+                                if yy - ty >= 0 and img[yy - ty, xx] > 0:
+                                    matched = 1
+                                    break
+                                if yy + ty < H and img[yy + ty, xx] > 0:
+                                    matched = 1
+                                    break
+                        else:
+                            for tx in range(1, tol_x + 1):
+                                if xx - tx >= 0 and img[yy, xx - tx] > 0:
+                                    matched = 1
+                                    break
+                                if xx + tx < W and img[yy, xx + tx] > 0:
+                                    matched = 1
+                                    break
+                        if matched == 0:
+                            keep = 0
+                            break
+                if keep:
+                    eroded_buf[y, x] = 1
+
+    for y in range(y_start, y_end):
+        for x in range(x_start, x_end):
+            if eroded_buf[y, x] != 0:
+                eroded_buf[y, x] = 0
+                out[y, x] = 255
+                for k in range(1, k_len):
+                    out[y + dy[k], x + dx[k]] = 255
 
 
 cdef void _run_angle(
@@ -202,16 +212,9 @@ cdef void _run_angle(
     double angle_deg,
     int tolerance
 ) nogil:
-    """
-    修复 P0 符号 Bug：顺时针偏转 angle_deg > 0 时
-    - 横线向右下倾：dy = +d * tan(angle)
-    - 竖线向左下倾：dx = -d * tan(angle)
-    """
-    cdef double deg2rad = 3.141592653589793 / 180.0
-    cdef double tan_a = tan(angle_deg * deg2rad)
+    cdef double tan_a = tan(angle_deg * (3.141592653589793 / 180.0))
     cdef int idx, d
 
-    # 横线核（从中心向外排序）
     h_dx[0] = 0
     h_dy[0] = 0
     idx = 1
@@ -224,7 +227,6 @@ cdef void _run_angle(
         idx += 1
     _morph_open_line(bin_img, out_h, eroded_buf, h_dy, h_dx, h_klen, H, W, tolerance, 0)
 
-    # 竖线核（符号取反：dx = -d * tan_a）
     v_dy[0] = 0
     v_dx[0] = 0
     idx = 1
@@ -243,7 +245,7 @@ cdef int _filter_components(
     unsigned char[:, :] out_h,
     unsigned char[:, :] out_v,
     int[:, :] labels,
-    int[:] queue,
+    Py_ssize_t[:] queue,
     int H,
     int W,
     int min_inter_span_x,
@@ -252,12 +254,6 @@ cdef int _filter_components(
     int min_long_w,
     int min_long_h
 ) nogil:
-    """
-    强拓扑过滤：
-    1. 表格判断：必须既有横线又有竖线，且交叉点分布跨度 (inter_span_x, inter_span_y) 满足多行多列结构，
-       彻底排除单拐角 L/T/+ 形文字笔画
-    2. 长线判断（如页眉页脚）：仅当 allow_long_lines=True 且跨度达到阈值时保留
-    """
     cdef int dy8[8]
     cdef int dx8[8]
     dy8[0] = -1; dx8[0] = -1
@@ -269,21 +265,21 @@ cdef int _filter_components(
     dy8[6] =  1; dx8[6] =  0
     dy8[7] =  1; dx8[7] =  1
 
-    cdef int y, x, head, tail, pos, cy, cx, ny, nx, d, i
-    cdef int min_y, max_y, min_x, max_x, bbox_w, bbox_h
+    cdef Py_ssize_t head, tail, pos, i
+    cdef Py_ssize_t W_ll = W
+    cdef int y, x, cy, cx, ny, nx, d
+    cdef int min_y, max_y, min_x, max_x
     cdef int inter_min_y, inter_max_y, inter_min_x, inter_max_x
     cdef int intersections, keep
     cdef int kept_id = 0
-    cdef int tmp_id = -1
 
     for y in range(H):
         for x in range(W):
             if mask[y, x] > 0 and labels[y, x] == 0:
-                labels[y, x] = tmp_id
+                labels[y, x] = -1
                 head = 0
-                tail = 0
-                queue[tail] = y * W + x
-                tail += 1
+                tail = 1
+                queue[0] = y * W_ll + x
 
                 min_y = y; max_y = y
                 min_x = x; max_x = x
@@ -294,8 +290,8 @@ cdef int _filter_components(
                 while head < tail:
                     pos = queue[head]
                     head += 1
-                    cy = pos // W
-                    cx = pos % W
+                    cy = <int>(pos // W_ll)
+                    cx = <int>(pos % W_ll)
 
                     if cy < min_y: min_y = cy
                     if cy > max_y: max_y = cy
@@ -314,12 +310,9 @@ cdef int _filter_components(
                         nx = cx + dx8[d]
                         if 0 <= ny < H and 0 <= nx < W:
                             if mask[ny, nx] > 0 and labels[ny, nx] == 0:
-                                labels[ny, nx] = tmp_id
-                                queue[tail] = ny * W + nx
+                                labels[ny, nx] = -1
+                                queue[tail] = ny * W_ll + nx
                                 tail += 1
-
-                bbox_w = max_x - min_x + 1
-                bbox_h = max_y - min_y + 1
 
                 keep = 0
                 if intersections >= 2:
@@ -327,19 +320,20 @@ cdef int _filter_components(
                             inter_max_y - inter_min_y >= min_inter_span_y):
                         keep = 1
                 if keep == 0 and allow_long_lines:
-                    if bbox_w >= min_long_w or bbox_h >= min_long_h:
+                    if (max_x - min_x + 1 >= min_long_w or
+                            max_y - min_y + 1 >= min_long_h):
                         keep = 1
 
                 if keep:
                     kept_id += 1
                     for i in range(tail):
                         pos = queue[i]
-                        labels[pos // W, pos % W] = kept_id
+                        labels[<int>(pos // W_ll), <int>(pos % W_ll)] = kept_id
                 else:
                     for i in range(tail):
                         pos = queue[i]
-                        cy = pos // W
-                        cx = pos % W
+                        cy = <int>(pos // W_ll)
+                        cx = <int>(pos % W_ll)
                         labels[cy, cx] = 0
                         mask[cy, cx] = 0
 
@@ -350,39 +344,28 @@ cdef void _eval_grouped_normal_projection(
     int[:] h_ys, int[:] h_xs, int[:] h_offsets,
     int[:] v_ys, int[:] v_xs, int[:] v_offsets,
     int n_kept,
-    double[:] hist, int hist_len, int offset,
+    double[:] hist, int offset,
     int H, int W,
     double angle_deg,
     double *out_eh,
     double *out_ev
 ) nogil:
-    """
-    法向参数化 + 软投票 + 分连通域独立投影
-    横线：b = y * cos(θ) - x * sin(θ)
-    竖线：b = x * cos(θ) + y * sin(θ)
-    """
-    cdef double deg2rad = 3.141592653589793 / 180.0
-    cdef double rad = angle_deg * deg2rad
+    cdef double rad = angle_deg * (3.141592653589793 / 180.0)
     cdef double c = cos(rad)
     cdef double s = sin(rad)
-    cdef int cid, i, b0, start, end
+    cdef int cid, i, b0, start, end, min_b, max_b
     cdef double val, frac, hv
     cdef int h_span = H + 2 * offset + 4
     cdef int v_span = W + 2 * offset + 4
     cdef double eh = 0.0
     cdef double ev = 0.0
 
-    if h_span > hist_len:
-        h_span = hist_len
-    if v_span > hist_len:
-        v_span = hist_len
-
     for cid in range(1, n_kept + 1):
         start = h_offsets[cid]
         end = h_offsets[cid + 1]
         if end > start:
-            for i in range(h_span):
-                hist[i] = 0.0
+            min_b = h_span
+            max_b = -1
             for i in range(start, end):
                 val = offset + h_ys[i] * c - h_xs[i] * s
                 b0 = <int>floor(val)
@@ -390,16 +373,19 @@ cdef void _eval_grouped_normal_projection(
                 if 0 <= b0 and b0 + 1 < h_span:
                     hist[b0] += 1.0 - frac
                     hist[b0 + 1] += frac
-            for i in range(h_span):
+                    if b0 < min_b: min_b = b0
+                    if b0 + 1 > max_b: max_b = b0 + 1
+            for i in range(min_b, max_b + 1):
                 hv = hist[i]
                 if hv > 0.0:
                     eh += hv * hv
+                    hist[i] = 0.0
 
         start = v_offsets[cid]
         end = v_offsets[cid + 1]
         if end > start:
-            for i in range(v_span):
-                hist[i] = 0.0
+            min_b = v_span
+            max_b = -1
             for i in range(start, end):
                 val = offset + v_xs[i] * c + v_ys[i] * s
                 b0 = <int>floor(val)
@@ -407,10 +393,13 @@ cdef void _eval_grouped_normal_projection(
                 if 0 <= b0 and b0 + 1 < v_span:
                     hist[b0] += 1.0 - frac
                     hist[b0 + 1] += frac
-            for i in range(v_span):
+                    if b0 < min_b: min_b = b0
+                    if b0 + 1 > max_b: max_b = b0 + 1
+            for i in range(min_b, max_b + 1):
                 hv = hist[i]
                 if hv > 0.0:
                     ev += hv * hv
+                    hist[i] = 0.0
 
     out_eh[0] = eh
     out_ev[0] = ev
@@ -436,7 +425,7 @@ cdef double _parabolic_refine(double[:] arr, int n, int idx, double start_ang, d
 
 
 def extract_table_mask_and_angle(
-    img_t[:, :] gray_img,
+    unsigned char[:, :] gray_img,
     double max_angle=10.0,
     double coarse_step=1.5,
     int tolerance=0,
@@ -445,27 +434,27 @@ def extract_table_mask_and_angle(
     bint keep_header_footer=True
 ):
     """
-    全自动表格提取与精定角（无 OpenCV）：
-    Stage 1: 多角度形态学候选线提取（默认 tolerance=0，中心严格匹配）
-    Stage 2: 表格拓扑过滤 + 横竖分离的法向软投票分连通域投影 + 抛物线亚步长拟合定角
-    Stage 3: 仅用精定角 best_angle 单角度重提取，彻底消除跨角度伪线与伪交点
-
-    参数:
-        gray_img: 二维灰度图 (uint8 / uint32)
-        max_angle: 最大扫描倾斜角（正负对称）
-        coarse_step: 第一阶段扫描角度步长（默认 1.5°）
-        tolerance: 容差（默认 0，线条最锐利；若输入极细 1px 线可设为 1）
-        keep_header_footer: 最终 mask 是否保留同倾角的页眉/页脚长线（>= 0.55*W）
-
-    返回:
-        (mask, angle): 最终干净的表格掩膜 与 精确顺时针偏转角度（度）
+    输入 cv2 灰度图 (uint8, H>200, W>200)，返回 (mask, angle)
     """
-    cdef int H = gray_img.shape[0]
-    cdef int W = gray_img.shape[1]
-    mask_np = np.zeros((H, W), dtype=np.uint8)
-    if H == 0 or W == 0:
-        return mask_np, 0.0
+    cdef Py_ssize_t H_raw = gray_img.shape[0]
+    cdef Py_ssize_t W_raw = gray_img.shape[1]
 
+    if H_raw <= 200 or W_raw <= 200 or H_raw > 2147483647 or W_raw > 2147483647:
+        raise ValueError(f"Invalid image shape ({H_raw}, {W_raw}), expected > 200x200")
+    if not (0.0 <= max_angle <= 45.0):
+        raise ValueError(f"max_angle must be in [0.0, 45.0], got {max_angle}")
+    if not (coarse_step > 0.0):
+        raise ValueError(f"coarse_step must be > 0, got {coarse_step}")
+
+    cdef int H = <int>H_raw
+    cdef int W = <int>W_raw
+
+    if tolerance < 0:
+        tolerance = 0
+    if block_size < 3:
+        block_size = 3
+    elif block_size > 199:
+        block_size = 199
     if block_size % 2 == 0:
         block_size += 1
 
@@ -473,36 +462,33 @@ def extract_table_mask_and_angle(
     cdef int h_len = W // 28
     cdef int v_len = min_hw // 35
     if h_len < 25: h_len = 25
-    if h_len > 80: h_len = 80
+    elif h_len > 80: h_len = 80
     if v_len < 20: v_len = 20
-    if v_len > 45: v_len = 45
-    if h_len > W: h_len = W
-    if v_len > H: v_len = H
+    elif v_len > 45: v_len = 45
 
     cdef int h_half = h_len // 2
     cdef int v_half = v_len // 2
     cdef int h_klen = 2 * h_half + 1
     cdef int v_klen = 2 * v_half + 1
 
-    blurred_np = np.empty((H, W), dtype=np.uint8)
     inv_np = np.empty((H, W), dtype=np.uint8)
     bin_np = np.empty((H, W), dtype=np.uint8)
-    tmp_f_np = np.empty((H, W), dtype=np.float64)
-    kern_np = np.empty(block_size, dtype=np.float64)
+    tmp_f_np = np.empty((H, W), dtype=np.float32)
+    kern_np = np.empty(block_size, dtype=np.float32)
 
+    mask_np = np.zeros((H, W), dtype=np.uint8)
     out_h_np = np.zeros((H, W), dtype=np.uint8)
     out_v_np = np.zeros((H, W), dtype=np.uint8)
-    eroded_np = np.empty((H, W), dtype=np.uint8)
+    eroded_np = np.zeros((H, W), dtype=np.uint8)
 
-    cdef unsigned char[:, :] blurred = blurred_np
     cdef unsigned char[:, :] inv_buf = inv_np
     cdef unsigned char[:, :] bin_img = bin_np
-    cdef double[:, :] tmp_buf = tmp_f_np
-    cdef double[:] kern = kern_np
+    cdef float[:, :] tmp_buf = tmp_f_np
+    cdef float[:] kern = kern_np
+    cdef unsigned char[:, :] mask = mask_np
     cdef unsigned char[:, :] out_h = out_h_np
     cdef unsigned char[:, :] out_v = out_v_np
     cdef unsigned char[:, :] eroded_buf = eroded_np
-    cdef unsigned char[:, :] mask = mask_np
 
     h_dy_np = np.empty(h_klen, dtype=np.int32)
     h_dx_np = np.empty(h_klen, dtype=np.int32)
@@ -513,17 +499,15 @@ def extract_table_mask_and_angle(
     cdef int[:] v_dy = v_dy_np
     cdef int[:] v_dx = v_dx_np
 
-    cdef int max_steps, s, y, x
-    cdef int n_fg = 0
+    cdef int max_steps = <int>floor(max_angle / coarse_step)
+    cdef int s, y, x
+    cdef Py_ssize_t n_fg = 0
     cdef double ang
-    if coarse_step <= 0:
-        coarse_step = 1.5
-    max_steps = <int>floor(max_angle / coarse_step)
 
     # ---------------- Stage 1: 预处理 + 多角度候选提取 ----------------
     with nogil:
-        _gaussian_blur_3x3(gray_img, blurred, tmp_buf, H, W)
-        _adaptive_threshold_inv(blurred, bin_img, inv_buf, tmp_buf, kern, block_size, C_param, H, W)
+        _gaussian_blur_3x3_and_inv(gray_img, inv_buf, tmp_buf, H, W)
+        _adaptive_threshold(inv_buf, bin_img, tmp_buf, kern, block_size, C_param, H, W)
 
         _run_angle(bin_img, out_h, out_v, eroded_buf,
                    h_dy, h_dx, h_half, h_klen, v_dy, v_dx, v_half, v_klen,
@@ -557,9 +541,9 @@ def extract_table_mask_and_angle(
 
     # ---------------- Stage 2: 强表格过滤 + 分离精定角 ----------------
     labels_np = np.zeros((H, W), dtype=np.int32)
-    queue_np = np.empty(n_fg, dtype=np.int32)
+    queue_np = np.empty(n_fg, dtype=np.intp)
     cdef int[:, :] labels = labels_np
-    cdef int[:] queue = queue_np
+    cdef Py_ssize_t[:] queue = queue_np
     cdef int min_inter_x = 15
     cdef int min_inter_y = 12
     cdef int min_long_w = <int>(0.55 * W)
@@ -567,13 +551,11 @@ def extract_table_mask_and_angle(
     cdef int n_kept = 0
 
     with nogil:
-        # 先仅保留真正的表格网格（禁止长横线参与，防止下划线干扰）
         n_kept = _filter_components(
             mask, out_h, out_v, labels, queue, H, W,
             min_inter_x, min_inter_y, False, min_long_w, min_long_h
         )
 
-    # 若页面完全没有交叉表格，再尝试回退到超长直线（如纯页眉/页脚）
     if n_kept == 0:
         with nogil:
             for y in range(H):
@@ -623,9 +605,6 @@ def extract_table_mask_and_angle(
         total_h = h_offsets[n_kept + 1]
         total_v = v_offsets[n_kept + 1]
 
-    if total_h == 0 and total_v == 0:
-        return mask_np, 0.0
-
     h_ys_np = np.empty(total_h if total_h > 0 else 1, dtype=np.int32)
     h_xs_np = np.empty(total_h if total_h > 0 else 1, dtype=np.int32)
     v_ys_np = np.empty(total_v if total_v > 0 else 1, dtype=np.int32)
@@ -636,9 +615,9 @@ def extract_table_mask_and_angle(
     cdef int[:] v_xs = v_xs_np
 
     cdef int max_hw = H if H > W else W
-    cdef int offset = <int>floor(max_hw * sin(max_angle * 3.141592653589793 / 180.0)) + 4
+    cdef int offset = <int>floor(max_hw * sin(max_angle * (3.141592653589793 / 180.0))) + 4
     cdef int hist_len = max_hw + 2 * offset + 8
-    hist_np = np.empty(hist_len, dtype=np.float64)
+    hist_np = np.zeros(hist_len, dtype=np.float64)
     cdef double[:] hist = hist_np
 
     cdef double proj_step = 0.2
@@ -673,7 +652,7 @@ def extract_table_mask_and_angle(
             ang = -max_angle + m * proj_step
             _eval_grouped_normal_projection(
                 h_ys, h_xs, h_offsets, v_ys, v_xs, v_offsets,
-                n_kept, hist, hist_len, offset, H, W, ang, &eh_val, &ev_val
+                n_kept, hist, offset, H, W, ang, &eh_val, &ev_val
             )
             eh_arr[m] = eh_val
             ev_arr[m] = ev_val
@@ -696,11 +675,10 @@ def extract_table_mask_and_angle(
         elif fabs(angle_h - angle_v) <= 1.0:
             best_angle = (peak_eh * angle_h + peak_ev * angle_v) / (peak_eh + peak_ev)
         else:
-            # 存在轻微差异时，以高能量（更长、更多线条）的主导方向为准
             best_angle = angle_h if peak_eh >= peak_ev else angle_v
 
-    # ---------------- Stage 3: 精定角单角度重提取（彻底去除跨角度伪线条） ----------------
-    cdef int n_fg3 = 0
+    # ---------------- Stage 3: 精定角单角度重提取 ----------------
+    cdef Py_ssize_t n_fg3 = 0
     with nogil:
         for y in range(H):
             for x in range(W):
@@ -719,8 +697,18 @@ def extract_table_mask_and_angle(
                     mask[y, x] = 255
                     n_fg3 += 1
 
+        if n_fg3 == 0 and tolerance == 0:
+            _run_angle(bin_img, out_h, out_v, eroded_buf,
+                       h_dy, h_dx, h_half, h_klen, v_dy, v_dx, v_half, v_klen,
+                       H, W, best_angle, 1)
+            for y in range(H):
+                for x in range(W):
+                    if out_h[y, x] > 0 or out_v[y, x] > 0:
+                        mask[y, x] = 255
+                        n_fg3 += 1
+
     if n_fg3 > n_fg:
-        queue_np = np.empty(n_fg3, dtype=np.int32)
+        queue_np = np.empty(n_fg3, dtype=np.intp)
         queue = queue_np
 
     if n_fg3 > 0:
