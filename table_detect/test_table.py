@@ -15,14 +15,6 @@ def process_document(img_path):
     if height < 200 or width < 200:
         return
 
-    # 全自动完成预处理、3种版面表格提取、去噪与精准定角
-    # t0 = time.time()
-    # mask, angle = extract_table_mask_and_angle(gray, max_angle=10.0)
-    # print("time", time.time() - t0)
-    #
-    # cv2.imwrite("../test/mask3.png", mask)
-    # print("angle", angle)
-
     t0 = time.time()
     mask, angle = extract_table_mask_and_angle(
         gray,
@@ -32,10 +24,16 @@ def process_document(img_path):
         keep_header_footer=False,
     )
     print("time", time.time() - t0)
-    cv2.imwrite("../test/mask3.png", mask)
+    cv2.imwrite("../test/a4_mask.png", mask)
     print("angle", angle)
-    return mask, angle
+    mat = cv2.getRotationMatrix2D((height//2, width//2), angle, 1)
+    arr_good = cv2.warpAffine(arr, mat, (width, height))
+    mask_good = cv2.warpAffine(mask, mat, (width, height))
+
+    cv2.imwrite("../test/a4_arr_good.png", arr_good)
+    cv2.imwrite("../test/a4_mask_good.png", mask_good)
+
 
 if __name__ == "__main__":
-    img_path = "/Users/songpingwang/Desktop/touzi/3.png"
+    img_path = "../test/a4.png"
     process_document(img_path)
