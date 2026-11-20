@@ -4,10 +4,20 @@ ndframe 完整功能测试套件
 构建: python3 -c "from setuptools import setup; from Cython.Build import cythonize; setup(ext_modules=cythonize('ndframe.pyx', language_level=3))" build_ext --build-lib=build
 用法: python ndframe_test.py             # 全量功能 + 性能 + 坐标 API 基准
       python ndframe_test.py --bench    # 仅运行第 103 节坐标 API 基准
+
+
+python3 -c "from setuptools import setup; from Cython.Build import cythonize; setup(ext_modules=cythonize('ndframe.pyx', language_level=3, compiler_directives={'boundscheck': False, 'wraparound': False}))" build_ext --build-lib=build
 """
 import sys, os, json, re, math, random, time
 from typing import List, Tuple, Optional
 from collections import Counter
+
+try:
+    import pandas as pd
+    _HAS_PANDAS = True
+except Exception:
+    pd = None
+    _HAS_PANDAS = False
 
 test_dir = os.path.dirname(os.path.abspath(__file__))
 build_dir = os.path.join(test_dir, "build")
@@ -998,16 +1008,59 @@ def _random_coord() -> Tuple[int, int, int, int]:
     return left, top, w, h
 
 
-def _build_random_df(n: int) -> NDframe:
-    """构造 n 行随机数据的 NDframe"""
-    df = NDframe(n)
+def _build_random_records(n: int):
+    """构造 n 行随机记录（供 NDframe / pandas 使用，保证基准内容一致）"""
+    records = [None] * n
     for i in range(n):
         left, top, w, h = _random_coord()
         page = random.randint(1, 5)
         flags = random.randint(0, 3)
         txt = _random_text(random.randint(1, 30))
-        df.append(i, left, top, left + w, top + h, w, h, page, flags, txt, "")
+        records[i] = (i, left, top, left + w, top + h, w, h, page, flags, txt, "")
+    return records
+
+
+def _build_ndframe_from_records(records) -> NDframe:
+    n = len(records)
+    df = NDframe(n)
+    for rec in records:
+        df.append(*rec)
     return df
+
+
+def _build_pandas_from_records(records):
+    if not _HAS_PANDAS:
+        return None
+    cols = {
+        "idx": [r[0] for r in records],
+        "x0": [r[1] for r in records],
+        "y0": [r[2] for r in records],
+        "x1": [r[3] for r in records],
+        "y1": [r[4] for r in records],
+        "width": [r[5] for r in records],
+        "height": [r[6] for r in records],
+        "page": [r[7] for r in records],
+        "flags": [r[8] for r in records],
+        "text": [r[9] for r in records],
+        "text_sep": [r[10] for r in records],
+    }
+    return pd.DataFrame(cols)
+
+
+def _build_random_df(n: int) -> NDframe:
+    """构造 n 行随机数据的 NDframe"""
+    return _build_ndframe_from_records(_build_random_records(n))
+
+
+def _fmt_cmp(nd_ms: float, pd_ms: Optional[float]) -> str:
+    if pd_ms is None:
+        return f"{nd_ms*1000:.2f} ms"
+    ratio = pd_ms / nd_ms if nd_ms > 0 else float("inf")
+    if ratio >= 1:
+        cmp_s = f"NDframe 快 {ratio:.2f}x"
+    else:
+        cmp_s = f"pandas 快 {1/ratio:.2f}x" if pd_ms > 0 else "pandas 快 infx"
+    return f"NDframe {nd_ms*1000:.2f} ms | pandas {pd_ms*1000:.2f} ms | {cmp_s}"
 
 
 # ════════════════════════════════════════════════════════════════
@@ -1245,151 +1298,282 @@ def test_coords_apis():
 
 
 def test_performance_small():
-    section("100. 性能测试 — 小规模 (1000 rows)")
+    section("100. 性能测试 — 小规模 (1000 rows) [NDframe vs pandas]")
+    records = _build_random_records(1000)
+
     subsection("构造")
     t0 = time.perf_counter()
-    df = _build_random_df(1000)
-    dt = time.perf_counter() - t0
+    df = _build_ndframe_from_records(records)
+    dt_nd = time.perf_counter() - t0
     check("build 1000 rows", len(df), 1000)
-    print(f"   构建耗时: {dt*1000:.1f} ms")
-
-    subsection("数值聚合")
-    for name, acc in [("x0", df.x0), ("y0", df.y0), ("width", df.width), ("height", df.height)]:
+    dt_pd = None
+    if _HAS_PANDAS:
         t0 = time.perf_counter()
-        _ = acc.max(), acc.min(), acc.mean()
-        dt = time.perf_counter() - t0
-        print(f"   {name}.max/min/mean: {dt*1000:.2f} ms")
-
-    subsection("数值过滤")
-    t0 = time.perf_counter()
-    _ = df.x0.greater(500)
-    dt = time.perf_counter() - t0
-    print(f"   x0.greater(500): {dt*1000:.2f} ms")
-
-    subsection("字符串操作")
-    t0 = time.perf_counter()
-    str_len_list = df.text.len()
-    print("str_len_list:", str_len_list)
-    dt = time.perf_counter() - t0
-    print(f"   text.len(): {dt*1000:.2f} ms")
-
-    t0 = time.perf_counter()
-    _ = df.text.count("e")
-    dt = time.perf_counter() - t0
-    print(f"   text.count('e'): {dt*1000:.2f} ms")
-
-    t0 = time.perf_counter()
-    _ = df.text.contains(re.compile(r"\d+"))
-    dt = time.perf_counter() - t0
-    print(f"   text.contains(数字): {dt*1000:.2f} ms")
-
-    subsection("排序")
-    t0 = time.perf_counter()
-    df_s = df.copy()
-    df_s.x0.sort()
-    dt = time.perf_counter() - t0
-    print(f"   x0.sort: {dt*1000:.2f} ms")
-
-    subsection("复制/转换")
-    t0 = time.perf_counter()
-    _ = df.copy()
-    dt = time.perf_counter() - t0
-    print(f"   copy: {dt*1000:.2f} ms")
-
-    t0 = time.perf_counter()
-    _ = df.to_list()
-    dt = time.perf_counter() - t0
-    print(f"   to_list: {dt*1000:.2f} ms")
-
-    t0 = time.perf_counter()
-    _ = df.to_string()
-    dt = time.perf_counter() - t0
-    print(f"   to_string: {dt*1000:.2f} ms")
-
-
-def test_performance_medium():
-    section("101. 性能测试 — 中规模 (10000 rows)")
-    subsection("构造")
-    t0 = time.perf_counter()
-    df = _build_random_df(10000)
-    dt = time.perf_counter() - t0
-    check("build 10000 rows", len(df), 10000)
-    print(f"   构建耗时: {dt*1000:.1f} ms")
+        pdf = _build_pandas_from_records(records)
+        dt_pd = time.perf_counter() - t0
+        check("build 1000 rows (pandas)", len(pdf), 1000)
+    else:
+        pdf = None
+        print("   pandas 未安装，跳过对比")
+    print(f"   构建: {_fmt_cmp(dt_nd, dt_pd)}")
 
     subsection("数值聚合")
     for name in ("x0", "y0", "width", "height"):
         acc = getattr(df, name)
         t0 = time.perf_counter()
         _ = acc.max(), acc.min(), acc.mean()
-        dt = time.perf_counter() - t0
-        print(f"   {name}.max/min/mean: {dt*1000:.2f} ms")
+        dt_nd = time.perf_counter() - t0
+        dt_pd = None
+        if pdf is not None:
+            col = pdf[name]
+            t0 = time.perf_counter()
+            _ = col.max(), col.min(), col.mean()
+            dt_pd = time.perf_counter() - t0
+        print(f"   {name}.max/min/mean: {_fmt_cmp(dt_nd, dt_pd)}")
+
+    subsection("数值过滤")
+    t0 = time.perf_counter()
+    _ = df.x0.greater(500)
+    dt_nd = time.perf_counter() - t0
+    dt_pd = None
+    if pdf is not None:
+        t0 = time.perf_counter()
+        _ = pdf[pdf["x0"] > 500]
+        dt_pd = time.perf_counter() - t0
+    print(f"   x0.greater(500): {_fmt_cmp(dt_nd, dt_pd)}")
+
+    subsection("字符串操作")
+    t0 = time.perf_counter()
+    _ = df.text.len()
+    dt_nd = time.perf_counter() - t0
+    dt_pd = None
+    if pdf is not None:
+        t0 = time.perf_counter()
+        _ = pdf["text"].str.len()
+        dt_pd = time.perf_counter() - t0
+    print(f"   text.len(): {_fmt_cmp(dt_nd, dt_pd)}")
+
+    t0 = time.perf_counter()
+    _ = df.text.count("e")
+    dt_nd = time.perf_counter() - t0
+    dt_pd = None
+    if pdf is not None:
+        t0 = time.perf_counter()
+        _ = pdf["text"].str.count("e").sum()
+        dt_pd = time.perf_counter() - t0
+    print(f"   text.count('e'): {_fmt_cmp(dt_nd, dt_pd)}")
+
+    pat = re.compile(r"\d+")
+    t0 = time.perf_counter()
+    _ = df.text.contains(pat)
+    dt_nd = time.perf_counter() - t0
+    dt_pd = None
+    if pdf is not None:
+        t0 = time.perf_counter()
+        _ = pdf[pdf["text"].str.contains(r"\d+", regex=True, na=False)]
+        dt_pd = time.perf_counter() - t0
+    print(f"   text.contains(数字): {_fmt_cmp(dt_nd, dt_pd)}")
+
+    subsection("排序")
+    t0 = time.perf_counter()
+    df_s = df.copy()
+    df_s.x0.sort()
+    dt_nd = time.perf_counter() - t0
+    dt_pd = None
+    if pdf is not None:
+        pdf_s = pdf.copy()
+        t0 = time.perf_counter()
+        pdf_s.sort_values("x0", inplace=True)
+        dt_pd = time.perf_counter() - t0
+    print(f"   x0.sort(copy+sort): {_fmt_cmp(dt_nd, dt_pd)}")
+
+    subsection("复制/转换")
+    t0 = time.perf_counter()
+    _ = df.copy()
+    dt_nd = time.perf_counter() - t0
+    dt_pd = None
+    if pdf is not None:
+        t0 = time.perf_counter()
+        _ = pdf.copy()
+        dt_pd = time.perf_counter() - t0
+    print(f"   copy: {_fmt_cmp(dt_nd, dt_pd)}")
+
+    t0 = time.perf_counter()
+    _ = df.to_list()
+    dt_nd = time.perf_counter() - t0
+    dt_pd = None
+    if pdf is not None:
+        t0 = time.perf_counter()
+        _ = pdf.to_dict("records")
+        dt_pd = time.perf_counter() - t0
+    print(f"   to_list/to_dict(records): {_fmt_cmp(dt_nd, dt_pd)}")
+
+    t0 = time.perf_counter()
+    _ = df.to_string()
+    dt_nd = time.perf_counter() - t0
+    dt_pd = None
+    if pdf is not None:
+        t0 = time.perf_counter()
+        _ = pdf.to_string()
+        dt_pd = time.perf_counter() - t0
+    print(f"   to_string: {_fmt_cmp(dt_nd, dt_pd)}")
+
+
+def test_performance_medium():
+    section("101. 性能测试 — 中规模 (10000 rows) [NDframe vs pandas]")
+    records = _build_random_records(10000)
+
+    subsection("构造")
+    t0 = time.perf_counter()
+    df = _build_ndframe_from_records(records)
+    dt_nd = time.perf_counter() - t0
+    check("build 10000 rows", len(df), 10000)
+    dt_pd = None
+    if _HAS_PANDAS:
+        t0 = time.perf_counter()
+        pdf = _build_pandas_from_records(records)
+        dt_pd = time.perf_counter() - t0
+        check("build 10000 rows (pandas)", len(pdf), 10000)
+    else:
+        pdf = None
+        print("   pandas 未安装，跳过对比")
+    print(f"   构建: {_fmt_cmp(dt_nd, dt_pd)}")
+
+    subsection("数值聚合")
+    for name in ("x0", "y0", "width", "height"):
+        acc = getattr(df, name)
+        t0 = time.perf_counter()
+        _ = acc.max(), acc.min(), acc.mean()
+        dt_nd = time.perf_counter() - t0
+        dt_pd = None
+        if pdf is not None:
+            col = pdf[name]
+            t0 = time.perf_counter()
+            _ = col.max(), col.min(), col.mean()
+            dt_pd = time.perf_counter() - t0
+        print(f"   {name}.max/min/mean: {_fmt_cmp(dt_nd, dt_pd)}")
 
     subsection("数值过滤")
     for name in ("x0", "y0"):
         acc = getattr(df, name)
         t0 = time.perf_counter()
         _ = acc.greater(500)
-        dt = time.perf_counter() - t0
-        print(f"   {name}.greater(500): {dt*1000:.2f} ms")
+        dt_nd = time.perf_counter() - t0
+        dt_pd = None
+        if pdf is not None:
+            t0 = time.perf_counter()
+            _ = pdf[pdf[name] > 500]
+            dt_pd = time.perf_counter() - t0
+        print(f"   {name}.greater(500): {_fmt_cmp(dt_nd, dt_pd)}")
 
     subsection("字符串扫描")
     t0 = time.perf_counter()
     _ = df.text.len()
-    dt = time.perf_counter() - t0
-    print(f"   text.len(): {dt*1000:.2f} ms")
+    dt_nd = time.perf_counter() - t0
+    dt_pd = None
+    if pdf is not None:
+        t0 = time.perf_counter()
+        _ = pdf["text"].str.len()
+        dt_pd = time.perf_counter() - t0
+    print(f"   text.len(): {_fmt_cmp(dt_nd, dt_pd)}")
 
     t0 = time.perf_counter()
     _ = df.text.count("e")
-    dt = time.perf_counter() - t0
-    print(f"   text.count('e'): {dt*1000:.2f} ms")
+    dt_nd = time.perf_counter() - t0
+    dt_pd = None
+    if pdf is not None:
+        t0 = time.perf_counter()
+        _ = pdf["text"].str.count("e").sum()
+        dt_pd = time.perf_counter() - t0
+    print(f"   text.count('e'): {_fmt_cmp(dt_nd, dt_pd)}")
 
     subsection("正则过滤")
+    pat = re.compile(r"\d+")
     t0 = time.perf_counter()
-    _ = df.text.contains(re.compile(r"\d+"))
-    dt = time.perf_counter() - t0
-    print(f"   text.contains(数字) 过滤: {dt*1000:.2f} ms")
+    _ = df.text.contains(pat)
+    dt_nd = time.perf_counter() - t0
+    dt_pd = None
+    if pdf is not None:
+        t0 = time.perf_counter()
+        _ = pdf[pdf["text"].str.contains(r"\d+", regex=True, na=False)]
+        dt_pd = time.perf_counter() - t0
+    print(f"   text.contains(数字) 过滤: {_fmt_cmp(dt_nd, dt_pd)}")
 
     subsection("排序")
     t0 = time.perf_counter()
     df_s = df.copy()
     df_s.x0.sort()
-    dt = time.perf_counter() - t0
-    print(f"   x0.sort: {dt*1000:.2f} ms")
+    dt_nd = time.perf_counter() - t0
+    dt_pd = None
+    if pdf is not None:
+        pdf_s = pdf.copy()
+        t0 = time.perf_counter()
+        pdf_s.sort_values("x0", inplace=True)
+        dt_pd = time.perf_counter() - t0
+    print(f"   x0.sort(copy+sort): {_fmt_cmp(dt_nd, dt_pd)}")
 
     subsection("字符串变换")
     t0 = time.perf_counter()
     df_t = df.copy()
     df_t.text.strip()
-    dt = time.perf_counter() - t0
-    print(f"   text.strip: {dt*1000:.2f} ms")
+    dt_nd = time.perf_counter() - t0
+    dt_pd = None
+    if pdf is not None:
+        pdf_t = pdf.copy()
+        t0 = time.perf_counter()
+        pdf_t["text"] = pdf_t["text"].str.strip()
+        dt_pd = time.perf_counter() - t0
+    print(f"   text.strip(copy+strip): {_fmt_cmp(dt_nd, dt_pd)}")
 
     t0 = time.perf_counter()
     df_t2 = df.copy()
     df_t2.text.replace(" ", "_")
-    dt = time.perf_counter() - t0
-    print(f"   text.replace(' ', '_'): {dt*1000:.2f} ms")
+    dt_nd = time.perf_counter() - t0
+    dt_pd = None
+    if pdf is not None:
+        pdf_t2 = pdf.copy()
+        t0 = time.perf_counter()
+        pdf_t2["text"] = pdf_t2["text"].str.replace(" ", "_", regex=False)
+        dt_pd = time.perf_counter() - t0
+    print(f"   text.replace(' ','_')(copy+replace): {_fmt_cmp(dt_nd, dt_pd)}")
 
     subsection("删除操作")
+    drop_idx = list(range(0, 10000, 2))
     t0 = time.perf_counter()
     df_d = df.copy()
-    df_d.drop_by_idx(list(range(0, 10000, 2)))
-    dt = time.perf_counter() - t0
+    df_d.drop_by_idx(drop_idx)
+    dt_nd = time.perf_counter() - t0
     check(f"drop_by_idx half rows", len(df_d), 5000)
-    print(f"   drop_by_idx(half): {dt*1000:.1f} ms")
+    dt_pd = None
+    if pdf is not None:
+        t0 = time.perf_counter()
+        _ = pdf.drop(index=drop_idx)
+        dt_pd = time.perf_counter() - t0
+    print(f"   drop_by_idx/drop(half): {_fmt_cmp(dt_nd, dt_pd)}")
 
     subsection("空间过滤")
     t0 = time.perf_counter()
     _ = df.filter_in_bbox(100, 100, 1000, 1000)
-    dt = time.perf_counter() - t0
-    print(f"   filter_in_bbox: {dt*1000:.2f} ms")
+    dt_nd = time.perf_counter() - t0
+    dt_pd = None
+    if pdf is not None:
+        t0 = time.perf_counter()
+        _ = pdf[(pdf["x0"] > 100) & (pdf["y0"] > 100) & (pdf["x1"] < 1000) & (pdf["y1"] < 1000)]
+        dt_pd = time.perf_counter() - t0
+    print(f"   filter_in_bbox: {_fmt_cmp(dt_nd, dt_pd)}")
 
-    subsection("拼接 (__add__)")
+    subsection("拼接 (__add__/concat)")
     t0 = time.perf_counter()
     _ = df + df
-    dt = time.perf_counter() - t0
-    print(f"   df + df: {dt*1000:.2f} ms")
+    dt_nd = time.perf_counter() - t0
+    dt_pd = None
+    if pdf is not None:
+        t0 = time.perf_counter()
+        _ = pd.concat([pdf, pdf], ignore_index=True)
+        dt_pd = time.perf_counter() - t0
+    print(f"   concat(df,df): {_fmt_cmp(dt_nd, dt_pd)}")
 
-    subsection("from_dict")
+    subsection("from_dict/DataFrame")
     d = {
         "text": ["hello"] * 10000,
         "x0": [i for i in range(10000)],
@@ -1401,67 +1585,127 @@ def test_performance_medium():
     }
     t0 = time.perf_counter()
     _ = NDframe.from_dict(d)
-    dt = time.perf_counter() - t0
-    print(f"   from_dict(10000): {dt*1000:.2f} ms")
+    dt_nd = time.perf_counter() - t0
+    dt_pd = None
+    if _HAS_PANDAS:
+        t0 = time.perf_counter()
+        _ = pd.DataFrame(d)
+        dt_pd = time.perf_counter() - t0
+    print(f"   from_dict/DataFrame(10000): {_fmt_cmp(dt_nd, dt_pd)}")
 
 
 def test_performance_large():
-    section("102. 性能测试 — 大规模 (100000 rows)")
+    section("102. 性能测试 — 大规模 (100000 rows) [NDframe vs pandas]")
+    records = _build_random_records(100000)
+
     subsection("构造")
     t0 = time.perf_counter()
-    df = _build_random_df(100000)
-    dt = time.perf_counter() - t0
+    df = _build_ndframe_from_records(records)
+    dt_nd = time.perf_counter() - t0
     check("build 100000 rows", len(df), 100000)
-    print(f"   构建耗时: {dt*1000:.1f} ms")
+    dt_pd = None
+    if _HAS_PANDAS:
+        t0 = time.perf_counter()
+        pdf = _build_pandas_from_records(records)
+        dt_pd = time.perf_counter() - t0
+        check("build 100000 rows (pandas)", len(pdf), 100000)
+    else:
+        pdf = None
+        print("   pandas 未安装，跳过对比")
+    print(f"   构建: {_fmt_cmp(dt_nd, dt_pd)}")
 
     subsection("数值聚合")
     t0 = time.perf_counter()
     _ = df.x0.max(), df.x0.min(), df.x0.mean()
-    dt = time.perf_counter() - t0
-    print(f"   x0.max/min/mean: {dt*1000:.2f} ms")
+    dt_nd = time.perf_counter() - t0
+    dt_pd = None
+    if pdf is not None:
+        col = pdf["x0"]
+        t0 = time.perf_counter()
+        _ = col.max(), col.min(), col.mean()
+        dt_pd = time.perf_counter() - t0
+    print(f"   x0.max/min/mean: {_fmt_cmp(dt_nd, dt_pd)}")
 
     subsection("数值过滤")
     t0 = time.perf_counter()
     _ = df.x0.greater(500)
-    dt = time.perf_counter() - t0
-    print(f"   x0.greater(500): {dt*1000:.2f} ms")
+    dt_nd = time.perf_counter() - t0
+    dt_pd = None
+    if pdf is not None:
+        t0 = time.perf_counter()
+        _ = pdf[pdf["x0"] > 500]
+        dt_pd = time.perf_counter() - t0
+    print(f"   x0.greater(500): {_fmt_cmp(dt_nd, dt_pd)}")
 
     subsection("字符串扫描")
     t0 = time.perf_counter()
     _ = df.text.len()
-    dt = time.perf_counter() - t0
-    print(f"   text.len(): {dt*1000:.2f} ms")
+    dt_nd = time.perf_counter() - t0
+    dt_pd = None
+    if pdf is not None:
+        t0 = time.perf_counter()
+        _ = pdf["text"].str.len()
+        dt_pd = time.perf_counter() - t0
+    print(f"   text.len(): {_fmt_cmp(dt_nd, dt_pd)}")
 
     subsection("排序 (100k)")
     t0 = time.perf_counter()
     df_s = df.copy()
     df_s.x0.sort()
-    dt = time.perf_counter() - t0
-    print(f"   x0.sort: {dt*1000:.2f} ms")
+    dt_nd = time.perf_counter() - t0
+    dt_pd = None
+    if pdf is not None:
+        pdf_s = pdf.copy()
+        t0 = time.perf_counter()
+        pdf_s.sort_values("x0", inplace=True)
+        dt_pd = time.perf_counter() - t0
+    print(f"   x0.sort(copy+sort): {_fmt_cmp(dt_nd, dt_pd)}")
 
     subsection("正则过滤 100k")
+    pat = re.compile(r"\d+")
     t0 = time.perf_counter()
-    _ = df.text.contains(re.compile(r"\d+"))
-    dt = time.perf_counter() - t0
-    print(f"   text.contains(数字): {dt*1000:.2f} ms")
+    _ = df.text.contains(pat)
+    dt_nd = time.perf_counter() - t0
+    dt_pd = None
+    if pdf is not None:
+        t0 = time.perf_counter()
+        _ = pdf[pdf["text"].str.contains(r"\d+", regex=True, na=False)]
+        dt_pd = time.perf_counter() - t0
+    print(f"   text.contains(数字): {_fmt_cmp(dt_nd, dt_pd)}")
 
     subsection("字符串替换 100k")
     t0 = time.perf_counter()
     df_t = df.copy()
     df_t.text.replace(" ", "_")
-    dt = time.perf_counter() - t0
-    print(f"   text.replace(' ', '_'): {dt*1000:.2f} ms")
+    dt_nd = time.perf_counter() - t0
+    dt_pd = None
+    if pdf is not None:
+        pdf_t = pdf.copy()
+        t0 = time.perf_counter()
+        pdf_t["text"] = pdf_t["text"].str.replace(" ", "_", regex=False)
+        dt_pd = time.perf_counter() - t0
+    print(f"   text.replace(' ','_')(copy+replace): {_fmt_cmp(dt_nd, dt_pd)}")
 
     subsection("复制 / to_list")
     t0 = time.perf_counter()
     _ = df.copy()
-    dt = time.perf_counter() - t0
-    print(f"   copy: {dt*1000:.2f} ms")
+    dt_nd = time.perf_counter() - t0
+    dt_pd = None
+    if pdf is not None:
+        t0 = time.perf_counter()
+        _ = pdf.copy()
+        dt_pd = time.perf_counter() - t0
+    print(f"   copy: {_fmt_cmp(dt_nd, dt_pd)}")
 
     t0 = time.perf_counter()
     _ = df.to_list()
-    dt = time.perf_counter() - t0
-    print(f"   to_list: {dt*1000:.2f} ms")
+    dt_nd = time.perf_counter() - t0
+    dt_pd = None
+    if pdf is not None:
+        t0 = time.perf_counter()
+        _ = pdf.to_dict("records")
+        dt_pd = time.perf_counter() - t0
+    print(f"   to_list/to_dict(records): {_fmt_cmp(dt_nd, dt_pd)}")
 
 
 # ════════════════════════════════════════════════════════════════
@@ -1524,10 +1768,17 @@ def _coord_bench_cases(df, needle: str):
     ]
 
 
+def _build_pandas_from_coord_rows(rows):
+    if not _HAS_PANDAS:
+        return None
+    return pd.DataFrame(rows, columns=["idx", "x0", "y0", "x1", "y1", "width", "height", "text", "text_sep"])
+
+
 def test_coords_benchmark():
-    section("103. 基准测试 — 子串精确坐标 API (8 APIs × 3 规模)")
+    section("103. 基准测试 — 子串精确坐标 API (8 APIs × 3 规模) [NDframe vs pandas]")
     print(f"   needle={COORD_BENCH_NEEDLE!r}, x_range={COORD_BENCH_XR}, y_range={COORD_BENCH_YR}")
     print("   计时 time.perf_counter：预热 1 次，取 best / median；规模越大重复次数越少")
+    print("   NDframe 为专用 Cython API；pandas 对比为同内容的纯 Python 参考实现(ref_coords)在 pandas 数据上的等价计算")
     print("   硬断言只检查结果正确性 / 可复现 / 子集关系 / 加速比，不设绝对耗时阈值")
 
     summary = []
@@ -1536,9 +1787,22 @@ def test_coords_benchmark():
         repeat = 7 if n <= 1000 else (5 if n <= 10000 else 3)
         t0 = time.perf_counter()
         df, rows = _build_coords_bench_df(n)
-        build_ms = (time.perf_counter() - t0) * 1000
+        build_ms_nd = (time.perf_counter() - t0) * 1000
         check(f"基准 N={n} 构造行数", len(df), n)
-        print(f"\n--- N={n:<7} 构造 {build_ms:7.1f} ms | repeat={repeat}")
+        build_ms_pd = None
+        pdf = None
+        pdf_rows = None
+        if _HAS_PANDAS:
+            t0 = time.perf_counter()
+            pdf = _build_pandas_from_coord_rows(rows)
+            build_ms_pd = (time.perf_counter() - t0) * 1000
+            # 预先物化 pandas 行元组，供等价内容(ref_coords)对比
+            pdf_rows = list(pdf.itertuples(index=False, name=None))
+
+        build_info = f"NDframe {build_ms_nd:7.1f} ms"
+        if build_ms_pd is not None:
+            build_info += f" | pandas DataFrame {build_ms_pd:7.1f} ms"
+        print(f"\n--- N={n:<7} 构造 {build_info} | repeat={repeat}")
         print(f"   {'API':<34} {'best':>11} {'median':>11} {'us/row':>9} {'Mrows/s':>9} {'hits':>7}")
         print(f"   {'-' * 34} {'-' * 11} {'-' * 11} {'-' * 9} {'-' * 9} {'-' * 7}")
 
@@ -1563,11 +1827,11 @@ def test_coords_benchmark():
                   all(c in base[field] for c in results[name]), True)
 
         if n == COORD_BENCH_SIZES[0]:
-            small = (df, rows, repeat, results)
+            small = (df, rows, repeat, results, pdf_rows)
 
-    # ── Cython vs 纯 Python 参考实现（只在最小规模做，避免纯 Python 过慢）──
-    subsection("Cython vs 纯 Python 参考实现 (N=1000, 全量扫描)")
-    df, rows, repeat, results = small
+    # ── Cython vs 纯 Python 参考实现 / pandas 等价实现（只在最小规模做）──
+    subsection("Cython vs 纯 Python 参考实现 / pandas 等价实现 (N=1000, 全量扫描)")
+    df, rows, repeat, results, pdf_rows = small
     for field, api in (("text", "get_txt_coords"), ("text_sep", "get_sep_coords")):
         py_best, _, py_got = _bench_call(
             lambda f=field: ref_coords(rows, COORD_BENCH_NEEDLE, f), 3)
@@ -1576,8 +1840,14 @@ def test_coords_benchmark():
         check(f"{api} 结果与参考实现一致", list(cy_got), py_got)
         check(f"{api} Cython 快于纯 Python", cy_best < py_best, True)
         speedup = py_best / cy_best if cy_best > 0 else float("inf")
-        print(f"   {api:<34} Cython {cy_best * 1000:8.3f} ms | "
-              f"Python {py_best * 1000:8.3f} ms | 加速 {speedup:7.1f}x")
+        line = (f"   {api:<34} Cython {cy_best * 1000:8.3f} ms | "
+                f"Python(ref) {py_best * 1000:8.3f} ms | 加速 {speedup:7.1f}x")
+        if pdf_rows is not None:
+            pd_best, _, pd_got = _bench_call(
+                lambda f=field, r=pdf_rows: ref_coords(r, COORD_BENCH_NEEDLE, f), 3)
+            check(f"{api} pandas 等价结果一致", pd_got, py_got)
+            line += f" | pandas+ref {pd_best * 1000:8.3f} ms"
+        print(line)
 
     # ── 命中率对耗时的影响 ──
     subsection("命中率影响 (N=1000, get_txt_coords)")
