@@ -196,11 +196,12 @@ class NDframe:
     def append(self, idx: int, x0: int, y0: int, x1: int, y1: int,
                width: int, height: int, page: int, flags: int,
                text: str, text_sep: str = "") -> None:
-        """追加一行数据
+        """追加一行数据（text 必传；text_sep 默认空字符串；传入 None 会被当作空字符串）
 
         示例::
 
             df.append(0, 10, 20, 100, 50, 90, 30, 1, 0, "hello")
+            df.append(1, 10, 20, 100, 50, 90, 30, 1, 0, "world", "sep")
         """
 
     def to_list(self) -> List[Dict[str, Any]]:
@@ -219,8 +220,8 @@ class NDframe:
             print(df.to_string())
         """
 
-    def print(self, name: Optional[str] = None) -> Optional[str]:
-        """打印 NDframe 的字符串表示
+    def print(self, name: Optional[str] = None) -> None:
+        """打印 NDframe 的字符串表示到标准输出（无返回值）
 
         示例::
 
@@ -289,12 +290,19 @@ class NDframe:
     # ── 类方法 ──
     # 注意：pyx 中不存在 NDframe.concat 静态方法，拼接请用 df_a + df_b（对应 __add__）。
     @classmethod
-    def from_dict(cls, data: Dict[str, List[Any]]) -> 'NDframe':
+    def from_dict(cls, data: Dict[str, Any]) -> 'NDframe':
         """从字典创建 NDframe
+
+        必填字段：x0, y0, x1, y1, width, height, text（长度必须一致）。
+        可选字段：page, flags, text_sep（若提供，长度需与必填字段一致；idx 自动按 0..n-1 生成）。
 
         示例::
 
-            df = NDframe.from_dict({"text": ["A", "B"], "x0": [10, 20]})
+            df = NDframe.from_dict({
+                "text": ["A", "B"],
+                "x0": [10, 20], "y0": [1, 2], "x1": [30, 40], "y1": [11, 12],
+                "width": [20, 20], "height": [10, 10],
+            })
         """
 
     # ── 索引查询 (返回行号列表) ──
@@ -323,16 +331,16 @@ class NDframe:
         """
 
     # ── 索引 → NDframe / 就地删除 ──
-    def df_from_idx(self, indices: List[int], /) -> 'NDframe':
-        """根据索引列表提取新 NDframe
+    def df_from_idx(self, indices: Any, /) -> 'NDframe':
+        """根据行位置索引（list/tuple/set 等可迭代对象）提取新 NDframe；索引可无序或重复，越界抛 IndexError
 
         示例::
 
             sub = df.df_from_idx([0, 2, 4])
         """
 
-    def drop_by_idx(self, indices: List[int], /) -> 'NDframe':
-        """就地删除指定索引的行，返回原 df
+    def drop_by_idx(self, indices: Any, /) -> 'NDframe':
+        """就地删除指定行位置索引（可为 list/tuple/set 等可迭代对象），返回原 df
 
         示例::
 
@@ -475,7 +483,7 @@ class NDframe:
         """
 
     def df_drops(self, indices: List[int], /) -> 'NDframe':
-        """返回不含指定索引行的新 NDframe
+        """返回不含指定行位置索引的新 NDframe（参数必须为 list）
 
         示例::
 
@@ -848,24 +856,24 @@ class StringAccessor:
             lengths = df.text.len()
         """
 
-    def is_in(self, texts: List[str], /) -> NDframe:
-        """返回字段值在给定集合中的行构成的新 NDframe
+    def is_in(self, texts: Any, /) -> NDframe:
+        """返回字段值在给定集合中的行构成的新 NDframe（texts 可为 list/set/tuple 等可迭代对象）
 
         示例::
 
             sub = df.text.is_in(["yes", "no"])
         """
 
-    def not_in(self, texts: List[str], /) -> NDframe:
-        """返回字段值不在给定集合中的行构成的新 NDframe
+    def not_in(self, texts: Any, /) -> NDframe:
+        """返回字段值不在给定集合中的行构成的新 NDframe（texts 可为 list/set/tuple 等可迭代对象）
 
         示例::
 
             sub = df.text.not_in(["ignore", "skip"])
         """
 
-    def contains_any(self, texts: List[str], /) -> bool:
-        """检查字段值是否包含给定字符串集合中的任意一个（子串匹配）
+    def contains_any(self, texts: Any, /) -> bool:
+        """检查字段值是否包含给定字符串集合中的任意一个（子串匹配；texts 可为任意可迭代对象）
 
         示例::
 
@@ -1075,7 +1083,7 @@ class NumericAccessor:
         """返回该字段值 < value 的行构成的新 NDframe"""
 
     def between(self, lo: int, hi: int) -> NDframe:
-        """返回该字段值在 (lo, hi) 区间内的行构成的新 NDframe
+        """返回该字段值在开区间 (lo, hi) 内的行构成的新 NDframe（lo > hi 抛 ValueError）
 
         示例::
 
@@ -1126,7 +1134,7 @@ class NumericAccessor:
         """
 
     def idx_between(self, lo: int, hi: int) -> List[int]:
-        """返回该字段值在 [lo, hi) 之间的行索引列表
+        """返回该字段值在开区间 (lo, hi) 内的行索引列表（lo > hi 抛 ValueError）
 
         示例::
 
