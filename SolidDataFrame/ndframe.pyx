@@ -2376,9 +2376,9 @@ cdef class NDframe:
             temp_rows = <RowC*>malloc(<size_t>n * sizeof(RowC))
             if not temp_rows:
                 raise MemoryError()
-            temp_text = [None] * n
-            temp_sep = [None] * n
             try:
+                temp_text = [None] * n
+                temp_sep = [None] * n
                 for i in range(n):
                     idx = <Py_ssize_t>order[i]
                     temp_rows[i] = rows[idx]
@@ -2412,10 +2412,9 @@ cdef class NDframe:
             free(pairs)
             raise MemoryError()
 
-        temp_text = [None] * n
-        temp_sep = [None] * n
-
         try:
+            temp_text = [None] * n
+            temp_sep = [None] * n
             for i in range(n):
                 idx = pairs[i].idx
                 temp_rows[i] = rows[idx]
@@ -3424,7 +3423,7 @@ cdef class NDframe:
         self._sort_col(FIELD_flags, descending)
         return self
 
-    cdef int _str_to_field_id(self, str field) except -1:
+    cdef int _str_to_field_id(self, str field) except? -1:
         fname = field.lower()
         if fname == "x0": return FIELD_x0
         if fname == "y0": return FIELD_y0

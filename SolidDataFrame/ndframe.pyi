@@ -195,13 +195,14 @@ class NDframe:
     # ── 数据操作方法 ──
     def append(self, idx: int, x0: int, y0: int, x1: int, y1: int,
                width: int, height: int, page: int, flags: int,
-               text: str, text_sep: str = "") -> None:
-        """追加一行数据（text 必传；text_sep 默认空字符串；传入 None 会被当作空字符串）
+               text: str = "", text_sep: str = "") -> None:
+        """追加一行数据（text、text_sep 默认空字符串；传入 None 会被当作空字符串）
 
         示例::
 
             df.append(0, 10, 20, 100, 50, 90, 30, 1, 0, "hello")
             df.append(1, 10, 20, 100, 50, 90, 30, 1, 0, "world", "sep")
+            df.append(2, 10, 20, 100, 50, 90, 30, 1, 0)
         """
 
     def to_list(self) -> List[Dict[str, Any]]:

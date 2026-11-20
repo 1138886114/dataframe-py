@@ -1614,14 +1614,17 @@ def test_additional_sync_and_robustness():
 
     subsection("append 参数与 print 返回值")
     df = NDframe()
-    # text 为必传参数（当前构建行为），text_sep 可省略
-    df.append(0, 1, 2, 3, 4, 2, 2, 1, 0, "")
+    # text/text_sep 默认空字符串；传入 None 会被当作空字符串
+    df.append(0, 1, 2, 3, 4, 2, 2, 1, 0)
+    check("append 默认 text", df[0]["text"], "")
     check("append 默认 text_sep", df[0]["text_sep"], "")
-    df.append(1, 1, 2, 3, 4, 2, 2, 1, 0, "hi")
-    check("append text", df[1]["text"], "hi")
-    df.append(2, 1, 2, 3, 4, 2, 2, 1, 0, None, None)
-    check("append text=None -> ''", df[2]["text"], "")
-    check("append text_sep=None -> ''", df[2]["text_sep"], "")
+    df.append(1, 1, 2, 3, 4, 2, 2, 1, 0, "")
+    check("append 显式空 text_sep", df[1]["text_sep"], "")
+    df.append(2, 1, 2, 3, 4, 2, 2, 1, 0, "hi")
+    check("append text", df[2]["text"], "hi")
+    df.append(3, 1, 2, 3, 4, 2, 2, 1, 0, None, None)
+    check("append text=None -> ''", df[3]["text"], "")
+    check("append text_sep=None -> ''", df[3]["text_sep"], "")
     ret = df.print("UT")
     check("print 返回 None", ret, None)
 
@@ -1649,15 +1652,16 @@ def test_additional_sync_and_robustness():
         check("between lo>hi raises", False, True)
     except ValueError:
         check("between lo>hi raises", True, True)
-    # idx_between 在 ndframe.pyx 中应对 lo>hi 抛 ValueError；当前构建可能返回空列表
     try:
-        r = df_n.x0.idx_between(5, 1)
-        if r == []:
-            print("  NOTE: x0.idx_between(lo>hi) 在当前构建返回 []（源码语义应为 ValueError）")
-        else:
-            check("idx_between lo>hi behavior", r, [])
+        df_n.x0.idx_between(5, 1)
+        check("idx_between lo>hi raises", False, True)
     except ValueError:
-        check("idx_between lo>hi raises (source behavior)", True, True)
+        check("idx_between lo>hi raises", True, True)
+    try:
+        df_n.filter_idx_between(5, 1)
+        check("filter_idx_between lo>hi raises", False, True)
+    except ValueError:
+        check("filter_idx_between lo>hi raises", True, True)
 
     subsection("索引提取/删除参数兼容性")
     df_s = make_small_df()
@@ -1701,48 +1705,17 @@ def test_additional_sync_and_robustness():
     df_t.text.replace("", "X")
     check("replace empty old_str no-op", df_t.text.values(), orig)
 
-    # ndframe.pyx 中 sort_by 支持 txt/sep 文本字段；当前构建可能未生效，按实际行为校验
     df_sort = make_small_df()
     df_sort.sort_by("x0")
     check("sort_by x0 asc", df_sort.x0.values(), sorted(make_small_df().x0.values()))
     df_sort_txt = make_small_df()
     df_sort_txt.sort_by("txt")
-    if df_sort_txt.text.values() == sorted(orig):
-        check("sort_by alias txt (source behavior)", True, True)
-    else:
-        print("  NOTE: sort_by('txt') 在当前构建未按文本排序（源码支持 txt/text 字段排序）")
-        check("sort_by alias txt returns self", len(df_sort_txt), len(orig))
-
-    # sort_by 无效字段：按 ndframe.pyx 应抛 ValueError；部分构建可能崩溃，故在子进程中探测
-    import subprocess, textwrap
-    probe = subprocess.run(
-        [sys.executable, "-c", textwrap.dedent(
-            """
-            import sys, os
-            test_dir = os.path.dirname(os.path.abspath(sys.argv[1]))
-            build_dir = os.path.join(test_dir, 'build')
-            if os.path.isdir(build_dir):
-                sys.path.insert(0, build_dir)
-            from ndframe import NDframe
-            df = NDframe()
-            df.append(0,0,0,1,1,1,1,1,0,'a','b')
-            try:
-                df.sort_by('nope')
-            except ValueError:
-                raise SystemExit(10)
-            except Exception:
-                raise SystemExit(11)
-            raise SystemExit(0)
-            """
-        ), os.path.abspath(__file__)],
-        capture_output=True
-    )
-    if probe.returncode == 10:
+    check("sort_by alias txt", df_sort_txt.text.values(), sorted(orig))
+    try:
+        df_sort_txt.sort_by("nope")
+        check("sort_by invalid field raises", False, True)
+    except ValueError:
         check("sort_by invalid field raises", True, True)
-    elif probe.returncode < 0 or probe.returncode >= 128:
-        print(f"  NOTE: sort_by('nope') 在当前构建崩溃(rc={probe.returncode})；ndframe.pyx 语义应抛 ValueError")
-    else:
-        check("sort_by invalid field raises", "ValueError", f"rc={probe.returncode}")
 
     try:
         make_small_df().apply_if_greater_add("x0", "text", 1, 1)
