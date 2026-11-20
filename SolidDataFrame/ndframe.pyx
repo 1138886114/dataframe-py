@@ -5,13 +5,12 @@
 # cython: cdivision=True
 
 from libc.stdlib cimport malloc, realloc, free, qsort
-from libc.string cimport memcpy, memmove
+from libc.string cimport memcpy, memmove, memset
 from libc.stdio cimport printf
 from libc.math cimport sqrt
-from libc.string cimport memset
 import cython
 from cpython.long cimport PyLong_FromSsize_t
-from cpython.list cimport PyList_Append, PyList_GetItem, PyList_GET_ITEM, PyList_Size, PyList_New, PyList_SetItem, PyList_GET_SIZE
+from cpython.list cimport PyList_Append, PyList_GET_ITEM
 import html as _html
 import re
 
@@ -35,11 +34,14 @@ from cpython.unicode cimport (
 )
 
 # ============================================
-# 1. 前向声明，解决访问器与 NDframe 互相引用的问题
+# 1. 前向声明与编译期常量定义
 # ============================================
 cdef class NDframe
 cdef tuple HEADERS = ("idx", "x0", "y0", "x1", "y1", "width", "height", "page", "flags", "text", "text_sep")
 cdef tuple HEADER_LENS = (3, 2, 2, 2, 2, 5, 6, 4, 5, 4, 8)
+
+cdef enum:
+    SBO_CAPACITY = 8
 
 
 cdef enum FieldID:
@@ -64,6 +66,7 @@ cdef enum FilterOp:
     OP_LESS = 1
     OP_EQUAL = 2
     OP_BETWEEN = 3
+
 
 cdef str _field_id_to_name(int field_id):
     if field_id == FIELD_x0: return "x0"
@@ -92,6 +95,7 @@ cdef enum StrCheckMode:
     CHK_ISDECIMAL = 8
     CHK_ISCHINESE = 9
     CHK_IS_NUMERIC_PUNCT = 10
+
 
 cdef enum StrTransformMode:
     TRM_STRIP = 0
@@ -128,7 +132,7 @@ cdef str _coerce_text(object value):
 
 cdef inline object _ensure_regex(object pattern):
     """
-    正则参数容错处理宏：
+    正则参数容错处理：
     1. 如果是字符串，自动编译为正则对象。
     2. 如果既不是字符串，也没有 search 方法，抛出明确的 TypeError。
     """
@@ -137,6 +141,7 @@ cdef inline object _ensure_regex(object pattern):
     if not hasattr(pattern, 'search'):
         raise TypeError(f"Expected string or compiled regex pattern, got {type(pattern).__name__}")
     return pattern
+
 
 # ==========================================
 # 2. 访问器 (Accessor) 定义
@@ -199,20 +204,25 @@ cdef class StringAccessor:
         return self.df._df_str_starts_ends(self.field, suffix, False)
 
     def strip(self, str chars=None):
+        """就地去除首尾字符，返回原 df 方便链式调用"""
         return self.df._str_transform(self.field, TRM_STRIP, chars)
 
     def rstrip(self, str chars=None):
+        """就地去除尾部字符，返回原 df 方便链式调用"""
         return self.df._str_transform(self.field, TRM_RSTRIP, chars)
 
     def lstrip(self, str chars=None):
+        """就地去除首部字符，返回原 df 方便链式调用"""
         return self.df._str_transform(self.field, TRM_LSTRIP, chars)
 
     @cython.always_allow_keywords(False)
     def capitalize(self):
+        """就地首字母大写，返回原 df 方便链式调用"""
         return self.df._str_transform(self.field, TRM_CAPITALIZE)
 
     @cython.always_allow_keywords(False)
     def swapcase(self):
+        """就地大小写互换，返回原 df 方便链式调用"""
         return self.df._str_transform(self.field, TRM_SWAPCASE)
 
     @cython.always_allow_keywords(False)
@@ -252,10 +262,12 @@ cdef class StringAccessor:
 
     @cython.always_allow_keywords(False)
     def keep_chinese(self):
+        """就地仅保留中文字符，返回原 df 方便链式调用"""
         return self.df._keep_charset(self.field, True)
 
     @cython.always_allow_keywords(False)
     def keep_numeric_punct(self):
+        """就地仅保留数字及标点 [0-9.,]，返回原 df 方便链式调用"""
         return self.df._keep_charset(self.field, False)
 
     @cython.always_allow_keywords(False)
@@ -274,12 +286,13 @@ cdef class StringAccessor:
         if x0 > x1 or y0 > y1:
             raise ValueError(f"def contains_in_bbox invalid boundary: x0({x0})>x1({x1}) or y0({y0})>y1({y1})")
         pattern = _ensure_regex(pattern)
-        cdef NDframe df = self.df
-        return df._df_regex_in_x0y0x1y1(self.field, pattern, x0, y0, x1, y1)
+        return self.df._df_regex_in_x0y0x1y1(self.field, pattern, x0, y0, x1, y1)
 
-    def replace(self, str old_str not None, str new_str, str old_str2="", str new_str2=""):
+    def replace(self, str old_str not None, str new_str not None, str old_str2="", str new_str2=""):
         """就地替换，返回原 df 方便链式调用。支持双字符串替换（可选第二对）"""
         cdef NDframe df = self.df
+        if new_str2 is None:
+            new_str2 = ""
         if old_str2:
             df._replace_dual(self.field, old_str, new_str, old_str2, new_str2)
         else:
@@ -287,8 +300,8 @@ cdef class StringAccessor:
         return df
 
     @cython.always_allow_keywords(False)
-    def regex_replace(self, object pattern not None, str rewrite):
-        """就地正则替换"""
+    def regex_replace(self, object pattern not None, str rewrite not None):
+        """就地正则替换，返回原 df"""
         pattern = _ensure_regex(pattern)
         self.df._regex_replace(self.field, pattern, rewrite)
         return self.df
@@ -313,12 +326,12 @@ cdef class StringAccessor:
     @cython.always_allow_keywords(False)
     def strlen_less(self, Py_ssize_t n):
         """返回字符串长度 < n 的行构成的新 NDframe"""
-        if n < 1:
-            raise ValueError("n must be > 0")
+        if n < 0:
+            raise ValueError("n must be >= 0")
         return self.df._df_strlen_cmp(self.field, n, OP_LESS)
 
     @cython.always_allow_keywords(False)
-    def strlen_equal(self, n):
+    def strlen_equal(self, Py_ssize_t n):
         """返回字符串长度 == n 的行构成的新 NDframe"""
         if n < 0:
             raise ValueError("n must be >= 0")
@@ -327,11 +340,10 @@ cdef class StringAccessor:
     @cython.always_allow_keywords(False)
     def values(self, index=None):
         cdef NDframe df = self.df
-        cdef int field = self.field
         cdef list src = df.text_list if self.field == FIELD_txt else df.text_sep_list
         if index is None:
             return src[:]
-        cdef Py_ssize_t idx = int(index)
+        cdef Py_ssize_t idx = index
         cdef Py_ssize_t n = df.length
         if n == 0:
             raise IndexError("Cannot get value from an empty NDframe")
@@ -361,44 +373,56 @@ cdef class StringAccessor:
         """检查字段值是否包含给定字符串集合中的任意一个"""
         return self.df._contains_any(self.field, texts)
 
-    def regex_strlen_greater(self, object pattern not None, Py_ssize_t n ,/):
-        """正则匹配 && 字符串长度 > n 的行 → 新 NDframe"""
+    def regex_strlen_greater(self, object pattern not None, Py_ssize_t n, /):
+        """正则匹配 && 字符串长度 > n 的行 -> 新 NDframe"""
         if n < 0:
             raise ValueError("n must be >= 0")
         pattern = _ensure_regex(pattern)
         return self.df._df_regex_strlen_cmp(self.field, pattern, n, OP_GREATER)
 
-    def regex_strlen_less(self, object pattern not None, Py_ssize_t n ,/):
-        """正则匹配 && 字符串长度 < n 的行 → 新 NDframe"""
-        if n < 1:
-            raise ValueError("n must be > 0")
+    def regex_strlen_less(self, object pattern not None, Py_ssize_t n, /):
+        """正则匹配 && 字符串长度 < n 的行 -> 新 NDframe"""
+        if n < 0:
+            raise ValueError("n must be >= 0")
         pattern = _ensure_regex(pattern)
         return self.df._df_regex_strlen_cmp(self.field, pattern, n, OP_LESS)
 
-    def regex_strlen_equal(self, object pattern not None, Py_ssize_t n ,/):
-        """正则匹配 && 字符串长度 == n 的行 → 新 NDframe"""
+    def regex_strlen_equal(self, object pattern not None, Py_ssize_t n, /):
+        """正则匹配 && 字符串长度 == n 的行 -> 新 NDframe"""
         if n < 0:
             raise ValueError("n must be >= 0")
         pattern = _ensure_regex(pattern)
         return self.df._df_regex_strlen_cmp(self.field, pattern, n, OP_EQUAL)
 
-    def replace_to(self, str old_str not None, str new_str, str target_field="text"):
+    def replace_to(self, str old_str not None, str new_str not None, str target_field="text"):
         """将本字段的 old_str 替换为 new_str，写入 target_field（就地）
-        
-        target_field: "text" 或 "text_sep"，默认同字段
-        例: df.text_sep.replace_to("\\n", " ", "text")  # text_sep 源 → text 目标
+
+        target_field: "text" 或 "text_sep"，默认 "text"
+        例: df.text_sep.replace_to("\\n", " ", "text")  # text_sep 源 -> text 目标
         """
-        cdef int dst_field = FIELD_txt if target_field == "text" else FIELD_sep
+        cdef int dst_field
+        if target_field == "text":
+            dst_field = FIELD_txt
+        elif target_field == "text_sep":
+            dst_field = FIELD_sep
+        else:
+            raise ValueError(f"Unsupported target_field: {target_field!r}, expected 'text' or 'text_sep'")
         self.df._replace_cross(self.field, dst_field, old_str, new_str)
         return self.df
 
-    def regex_replace_to(self, object pattern not None, str rewrite, str target_field="text"):
+    def regex_replace_to(self, object pattern not None, str rewrite not None, str target_field="text"):
         """正则替换：本字段匹配 pattern 替换为 rewrite，写入 target_field（就地）
 
-        例: df.text.regex_replace_to(re.compile(r'\d+'), '0', 'text_sep')
+        例: df.text.regex_replace_to(re.compile(r'\\d+'), '0', 'text_sep')
         """
         pattern = _ensure_regex(pattern)
-        cdef int dst_field = FIELD_txt if target_field == "text" else FIELD_sep
+        cdef int dst_field
+        if target_field == "text":
+            dst_field = FIELD_txt
+        elif target_field == "text_sep":
+            dst_field = FIELD_sep
+        else:
+            raise ValueError(f"Unsupported target_field: {target_field!r}, expected 'text' or 'text_sep'")
         self.df._regex_replace_cross(self.field, dst_field, pattern, rewrite)
         return self.df
 
@@ -414,7 +438,7 @@ cdef class StringAccessor:
         return self.df._idx_regex(self.field, pattern)
 
     def idx_contains_in_bbox(self, object pattern not None,
-                             Py_ssize_t x0, Py_ssize_t y0, Py_ssize_t x1, Py_ssize_t y1 ,/):
+                             Py_ssize_t x0, Py_ssize_t y0, Py_ssize_t x1, Py_ssize_t y1, /):
         if x0 < 0: x0 = 0
         if x1 < 0: x1 = 0
         if y0 < 0: y0 = 0
@@ -443,19 +467,19 @@ cdef class StringAccessor:
             raise ValueError(f"invalid length: {n}")
         return self.df._idx_strlen_cmp(self.field, n, OP_EQUAL)
 
-    def idx_regex_strlen_greater(self, object pattern not None, Py_ssize_t n ,/):
+    def idx_regex_strlen_greater(self, object pattern not None, Py_ssize_t n, /):
         if n < 0:
             raise ValueError(f"invalid length: {n}")
         pattern = _ensure_regex(pattern)
         return self.df._idx_regex_strlen_cmp(self.field, pattern, n, OP_GREATER)
 
-    def idx_regex_strlen_less(self, object pattern not None, Py_ssize_t n ,/):
+    def idx_regex_strlen_less(self, object pattern not None, Py_ssize_t n, /):
         if n < 0:
             raise ValueError(f"invalid length: {n}")
         pattern = _ensure_regex(pattern)
         return self.df._idx_regex_strlen_cmp(self.field, pattern, n, OP_LESS)
 
-    def idx_regex_strlen_equal(self, object pattern not None, Py_ssize_t n ,/):
+    def idx_regex_strlen_equal(self, object pattern not None, Py_ssize_t n, /):
         if n < 0:
             raise ValueError(f"invalid length: {n}")
         pattern = _ensure_regex(pattern)
@@ -542,7 +566,7 @@ cdef class NumericAccessor:
         if index is None:
             return df._col_values(field_id)
 
-        cdef Py_ssize_t idx = int(index)
+        cdef Py_ssize_t idx = index
         cdef Py_ssize_t n = df.length
 
         if n == 0:
@@ -562,7 +586,6 @@ cdef class NumericAccessor:
         返回 (mode_value, count) 元组。
         若多个众数并存，返回其中最小的那个值。
         """
-        # 智能路由：如果是 height 字段，直接走 C 数组桶计数的极速通道
         if self.field_id == FIELD_height:
             return self.df._mode_height()
         return self.df._mode_col(self.field_id)
@@ -590,19 +613,19 @@ cdef class NumericAccessor:
         return self.df._df_filter_by_int(self.field_id, value, 0, OP_LESS)
 
     def between(self, Py_ssize_t lo, Py_ssize_t hi):
-        """返回该字段值在 (lo, hi) 区间内的行构成的新 NDframe"""
+        """返回该字段值在 (lo, hi) 开区间内的行构成的新 NDframe"""
         if lo > hi:
-            raise ValueError("lo must be less than hi")
+            raise ValueError("lo must be <= hi")
         return self.df._df_filter_by_int(self.field_id, lo, hi, OP_BETWEEN)
 
     @cython.always_allow_keywords(False)
-    def add(self, Py_ssize_t value):
+    def add(self, int value):
         """就地：每个值 +value"""
         self.df._add_col(self.field_id, value)
         return self.df
 
     @cython.always_allow_keywords(False)
-    def sub(self, Py_ssize_t value):
+    def sub(self, int value):
         """就地：每个值 -value（不低于0）"""
         self.df._sub_col(self.field_id, value)
         return self.df
@@ -624,11 +647,13 @@ cdef class NumericAccessor:
 
     @cython.always_allow_keywords(False)
     def idx_equal(self, Py_ssize_t value):
-        """返回该字段值 = value 的索引"""
+        """返回该字段值 == value 的索引"""
         return self.df._idx_filter_by_int(self.field_id, value, 0, OP_EQUAL)
 
     def idx_between(self, Py_ssize_t lo, Py_ssize_t hi):
-        """返回该字段值在 [lo, hi) 之间的索引"""
+        """返回该字段值在 (lo, hi) 开区间内的索引"""
+        if lo > hi:
+            raise ValueError("lo must be <= hi")
         return self.df._idx_filter_by_int(self.field_id, lo, hi, OP_BETWEEN)
 
 
@@ -641,18 +666,15 @@ cdef inline bint _is_chinese_char(Py_UCS4 cp) noexcept:
         (0x4E00 <= cp <= 0x9FFF) or   # 核心基本汉字
         (0x3400 <= cp <= 0x4DBF) or   # 扩展 A
         (0x20000 <= cp <= 0x2A6DF) or # 扩展 B
-        (0xF900 <= cp <= 0xFAFF)      # 兼容汉字区 (防止繁体特殊字符漏判)
+        (0xF900 <= cp <= 0xFAFF)      # 兼容汉字区
     )
+
 
 cdef inline bint _is_numeric_punct_char(Py_UCS4 cp) noexcept:
     """判定是否为数字或特定标点 [0-9.,]"""
-    # 0x30-0x39: '0'-'9', 0x2E: '.', 0x2C: ','
     return (0x30 <= cp <= 0x39) or (cp == 0x2E) or (cp == 0x2C)
 
 
-# ==========================================
-# 极速字符判定谓词 (统一签名，供 C 循环回调)
-# ==========================================
 cdef inline bint _pred_isalnum(Py_UCS4 c) noexcept: return Py_UNICODE_ISALNUM(c)
 cdef inline bint _pred_isalpha(Py_UCS4 c) noexcept: return Py_UNICODE_ISALPHA(c)
 cdef inline bint _pred_isdigit(Py_UCS4 c) noexcept: return Py_UNICODE_ISDIGIT(c)
@@ -827,7 +849,7 @@ cdef str _filter_charset(str s, int mode):
                 buf[count] = <Py_UCS2>cp
                 count += 1
 
-        if count == n and not has_wide:
+        if count == n:
             return s
         if count == 0:
             return ""
@@ -845,6 +867,7 @@ cdef str _filter_charset(str s, int mode):
         return "".join(parts)
     finally:
         free(buf)
+
 
 cdef int _get_visual_width(str s):
     if not s:
@@ -866,17 +889,27 @@ cdef int _get_visual_width(str s):
             w += 1
     return w
 
+
 cdef inline int _int_display_width(int n) noexcept:
     """
-    返回非负整数的十进制位数。
-    基于领域先验：图像坐标 n >= 0 且绝大部分 <= 10000。
+    返回整数的十进制显示宽度（支持负数及大整数）。
     """
-    if n < 10: return 1
-    if n < 100: return 2
-    if n < 1000: return 3
-    if n < 10000: return 4
-    if n < 100000: return 5
-    return 6
+    cdef int sign = 0
+    cdef long long v = n
+    if v < 0:
+        sign = 1
+        v = -v
+    if v < 10: return 1 + sign
+    if v < 100: return 2 + sign
+    if v < 1000: return 3 + sign
+    if v < 10000: return 4 + sign
+    if v < 100000: return 5 + sign
+    if v < 1000000: return 6 + sign
+    if v < 10000000: return 7 + sign
+    if v < 100000000: return 8 + sign
+    if v < 1000000000: return 9 + sign
+    return 10 + sign
+
 
 cdef str _truncate_str(str s, int max_chars=90, int head=79, int tail=8):
     if not s:
@@ -887,7 +920,7 @@ cdef str _truncate_str(str s, int max_chars=90, int head=79, int tail=8):
 
 
 # ==========================================
-# 3. 核心 NDframe 定义
+# 3. 核心 NDframe 定义 (SBO 优化版)
 # ==========================================
 cdef struct RowC:
     int idx      # FIELD_idx   = 0
@@ -928,6 +961,7 @@ cdef int _cmp_sort_desc(const void* a, const void* b) noexcept nogil:
     if pa.idx > pb.idx: return 1
     return 0
 
+
 cdef inline double _char_visual_weight(Py_UCS4 cp) noexcept:
     """计算单个字符的视觉宽度权重：ASCII/半角为 1.0，中文/全角为 2.0"""
     if cp < 0x80:
@@ -949,25 +983,30 @@ cdef class NDframe:
         Py_ssize_t _capacity
         list text_list
         list text_sep_list
+        RowC _sbo_rows[SBO_CAPACITY]
 
     @cython.always_allow_keywords(False)
-    def __cinit__(self, Py_ssize_t capacity=8):
+    def __cinit__(self, Py_ssize_t capacity=SBO_CAPACITY):
         if capacity < 1:
             capacity = 1
         if capacity > MAX_CAPACITY:
             raise MemoryError("NDframe capacity too large")
-        self._capacity = capacity
-        self.length = 0
 
-        self.rows_c = <RowC*>malloc(<size_t>self._capacity * sizeof(RowC))
-        if not self.rows_c:
-            raise MemoryError()
+        self.length = 0
+        if capacity <= SBO_CAPACITY:
+            self._capacity = SBO_CAPACITY
+            self.rows_c = &self._sbo_rows[0]
+        else:
+            self._capacity = capacity
+            self.rows_c = <RowC*>malloc(<size_t>self._capacity * sizeof(RowC))
+            if not self.rows_c:
+                raise MemoryError()
 
         self.text_list = []
         self.text_sep_list = []
 
     def __dealloc__(self):
-        if self.rows_c is not NULL:
+        if self.rows_c is not NULL and self.rows_c != &self._sbo_rows[0]:
             free(self.rows_c)
 
     def __len__(self):
@@ -988,7 +1027,6 @@ cdef class NDframe:
     def data(self):
         return self.to_list()
 
-
     @cython.always_allow_keywords(False)
     def __iter__(self):
         cdef Py_ssize_t i
@@ -996,6 +1034,7 @@ cdef class NDframe:
         cdef list txt = self.text_list
         cdef list sep = self.text_sep_list
         cdef Py_ssize_t n = self.length
+        cdef str cur_txt, cur_sep
         for i in range(n):
             cur_txt = <str>PyList_GET_ITEM(txt, i)
             cur_sep = <str>PyList_GET_ITEM(sep, i)
@@ -1033,14 +1072,14 @@ cdef class NDframe:
         cdef Py_ssize_t total = len1 + len2
 
         if total == 0:
-            return NDframe(1)
+            return NDframe(SBO_CAPACITY)
 
         cdef NDframe result = NDframe(total)
 
         if len1 > 0:
-            memcpy(result.rows_c, self.rows_c, len1 * sizeof(RowC))
+            memcpy(result.rows_c, self.rows_c, <size_t>len1 * sizeof(RowC))
         if len2 > 0:
-            memcpy(result.rows_c + len1, r_other.rows_c, len2 * sizeof(RowC))
+            memcpy(result.rows_c + len1, r_other.rows_c, <size_t>len2 * sizeof(RowC))
 
         result.text_list = self.text_list + r_other.text_list
         result.text_sep_list = self.text_sep_list + r_other.text_sep_list
@@ -1146,7 +1185,7 @@ cdef class NDframe:
     def flags(self): return NumericAccessor(self, FIELD_flags)
 
     def __getitem__(self, key):
-        cdef Py_ssize_t start, stop, new_len, ii
+        cdef Py_ssize_t start, stop, new_len
         cdef NDframe new_df
         cdef Py_ssize_t int_key
 
@@ -1164,10 +1203,10 @@ cdef class NDframe:
             if start > stop: start = stop
 
             new_len = stop - start
-            new_df = NDframe(new_len if new_len > 0 else 1)
+            new_df = NDframe(new_len if new_len > 0 else SBO_CAPACITY)
 
             if new_len > 0:
-                memcpy(new_df.rows_c, self.rows_c + start, new_len * sizeof(RowC))
+                memcpy(new_df.rows_c, self.rows_c + start, <size_t>new_len * sizeof(RowC))
                 new_df.text_list = self.text_list[start:stop]
                 new_df.text_sep_list = self.text_sep_list[start:stop]
                 new_df.length = new_len
@@ -1239,14 +1278,13 @@ cdef class NDframe:
         cdef RowC* row = &self.rows_c[idx]
         return (row.x0, row.y0, row.x1, row.y1)
 
-
     @cython.always_allow_keywords(False)
     def copy(self):
         """深拷贝，返回完全独立的新 NDframe"""
         cdef Py_ssize_t n = self.length
-        cdef NDframe new_df = NDframe(n if n > 0 else 1)
+        cdef NDframe new_df = NDframe(n if n > 0 else SBO_CAPACITY)
         if n > 0:
-            memcpy(new_df.rows_c, self.rows_c, n * sizeof(RowC))
+            memcpy(new_df.rows_c, self.rows_c, <size_t>n * sizeof(RowC))
             new_df.text_list = self.text_list[:]
             new_df.text_sep_list = self.text_sep_list[:]
             new_df.length = n
@@ -1257,9 +1295,19 @@ cdef class NDframe:
             return
         if new_capacity < 0 or new_capacity > MAX_CAPACITY:
             raise MemoryError("NDframe capacity too large")
-        cdef RowC* new_rows = <RowC*>realloc(self.rows_c, <size_t>new_capacity * sizeof(RowC))
-        if not new_rows:
-            raise MemoryError()
+
+        cdef RowC* new_rows
+        if self.rows_c == &self._sbo_rows[0]:
+            new_rows = <RowC*>malloc(<size_t>new_capacity * sizeof(RowC))
+            if not new_rows:
+                raise MemoryError()
+            if self.length > 0:
+                memcpy(new_rows, &self._sbo_rows[0], <size_t>self.length * sizeof(RowC))
+        else:
+            new_rows = <RowC*>realloc(self.rows_c, <size_t>new_capacity * sizeof(RowC))
+            if not new_rows:
+                raise MemoryError()
+
         self.rows_c = new_rows
         self._capacity = new_capacity
 
@@ -1268,20 +1316,24 @@ cdef class NDframe:
             raise MemoryError("NDframe capacity too large")
         self._reserve(self._capacity * 2)
 
-    cdef void _append_c_row(self, RowC* row, str text, str text_sep):
-        """内部快速追加方法"""
-        if self.length >= self._capacity:
+    cdef inline void _push_row(self, RowC* row, str text, str text_sep) except *:
+        """内部内联快速追加：优先使用 SBO，超限自动扩容"""
+        cdef Py_ssize_t n = self.length
+        if n >= self._capacity:
             self._grow()
-
-        self.rows_c[self.length] = row[0]
+        self.rows_c[n] = row[0]
         PyList_Append(self.text_list, text)
         PyList_Append(self.text_sep_list, text_sep)
-        self.length += 1
+        self.length = n + 1
+
+    cdef void _append_c_row(self, RowC* row, str text, str text_sep) except *:
+        """内部快速追加方法"""
+        self._push_row(row, text, text_sep)
 
     @cython.always_allow_keywords(False)
     def append(self, int idx, int x0, int y0, int x1, int y1,
                int width, int height, int page, int flags,
-               str text not None, str text_sep=""):
+               str text="", str text_sep=""):
         cdef Py_ssize_t n = self.length
         if n >= self._capacity:
             self._grow()
@@ -1300,8 +1352,8 @@ cdef class NDframe:
         if text is None: text = ""
         if text_sep is None: text_sep = ""
 
-        self.text_list.append(text)
-        self.text_sep_list.append(text_sep)
+        PyList_Append(self.text_list, text)
+        PyList_Append(self.text_sep_list, text_sep)
         self.length = n + 1
 
     @cython.always_allow_keywords(False)
@@ -1316,6 +1368,7 @@ cdef class NDframe:
         cdef list res = [None] * n
         cdef Py_ssize_t i
         cdef RowC* row
+        cdef str cur_txt, cur_sep
 
         for i in range(n):
             row = &rows[i]
@@ -1335,7 +1388,6 @@ cdef class NDframe:
                 "text_sep": cur_sep
             }
         return res
-
 
     @classmethod
     def from_dict(cls, dict data not None):
@@ -1382,15 +1434,15 @@ cdef class NDframe:
             raise ValueError("Optional array 'text_sep' length mismatch")
 
         if length <= 0:
-            return cls(16)
+            return cls(SBO_CAPACITY)
 
         cdef NDframe df = cls(length)
         cdef RowC* rows = df.rows_c
-        memset(rows, 0, length * sizeof(RowC))
+        memset(rows, 0, <size_t>length * sizeof(RowC))
 
         cdef Py_ssize_t i
         for i in range(length):
-            rows[i].idx    = i
+            rows[i].idx    = <int>i
             rows[i].x0     = l_x0[i]
             rows[i].y0     = l_y0[i]
             rows[i].x1     = l_x1[i]
@@ -1418,7 +1470,8 @@ cdef class NDframe:
     def print(self, str name=None):
         cdef str dataframe_name = name if name else "NDframe"
         if self.length == 0:
-            return f"{dataframe_name} is Empty!\n"
+            print(f"[{dataframe_name}] is Empty!")
+            return
         print(f"[{dataframe_name}] ({self.length} rows):")
         print(self.to_string())
 
@@ -1541,21 +1594,23 @@ cdef class NDframe:
         lines.append(thin_sep)
         return "\n".join(lines)
 
-
     cdef list _str_slice(self, int field, object start, object stop, object step):
-        cdef list res = []
         cdef Py_ssize_t i, n = self.length
+        cdef list res = [None] * n
         cdef list src = self.text_list if field == FIELD_txt else self.text_sep_list
         for i in range(n):
-            res.append(src[i][start:stop:step])
+            res[i] = (<str>PyList_GET_ITEM(src, i))[start:stop:step]
         return res
 
-    cdef int _str_count(self, int field, str sub):
-        cdef int total = 0
+    cdef Py_ssize_t _str_count(self, int field, str sub):
+        cdef Py_ssize_t total = 0
         cdef Py_ssize_t i, n = self.length
         cdef list src = self.text_list if field == FIELD_txt else self.text_sep_list
+        cdef str txt
         for i in range(n):
-            if src[i]: total += src[i].count(sub)
+            txt = <str>PyList_GET_ITEM(src, i)
+            if txt:
+                total += txt.count(sub)
         return total
 
     cdef NDframe _str_transform(self, int field, int mode, str chars=None):
@@ -1586,69 +1641,56 @@ cdef class NDframe:
                     src[i] = src[i].swapcase()
         return self
 
-
     @cython.boundscheck(False)
     @cython.wraparound(False)
     @cython.nonecheck(False)
     cdef NDframe _df_str_starts_ends(self, int field, str sub, bint is_starts):
+        cdef NDframe new_df = NDframe(SBO_CAPACITY)
         cdef Py_ssize_t n = self.length
-        cdef NDframe new_df = NDframe(n if n > 0 else 1)
-        if n == 0: return new_df
+        if n == 0:
+            return new_df
 
-        cdef Py_ssize_t i, write_idx = 0
+        cdef Py_ssize_t i
         cdef str txt
         cdef RowC* src_rows = self.rows_c
-        cdef RowC* dst_rows = new_df.rows_c
         cdef list src_txt = self.text_list
         cdef list src_sep = self.text_sep_list
-
-        cdef list dst_txt = new_df.text_list
-        cdef list dst_sep = new_df.text_sep_list
-
         cdef list target_list = src_txt if field == FIELD_txt else src_sep
 
         for i in range(n):
-            txt = <str>target_list[i]
+            txt = <str>PyList_GET_ITEM(target_list, i)
             if txt and _str_starts_ends(txt, sub, is_starts):
-                dst_rows[write_idx] = src_rows[i]
-                PyList_Append(dst_txt, src_txt[i])
-                PyList_Append(dst_sep, src_sep[i])
-                write_idx += 1
-        new_df.length = write_idx
+                new_df._push_row(
+                    &src_rows[i],
+                    <str>PyList_GET_ITEM(src_txt, i),
+                    <str>PyList_GET_ITEM(src_sep, i)
+                )
         return new_df
 
     @cython.boundscheck(False)
     @cython.wraparound(False)
     @cython.nonecheck(False)
     cdef NDframe _df_str_is(self, int field, int mode):
+        cdef NDframe new_df = NDframe(SBO_CAPACITY)
         cdef Py_ssize_t n = self.length
-        cdef NDframe new_df = NDframe(n if n > 0 else 1)
-        if n == 0: return new_df
-
-        if mode < CHK_ISALNUM or mode > CHK_IS_NUMERIC_PUNCT:
+        if n == 0 or mode < CHK_ISALNUM or mode > CHK_IS_NUMERIC_PUNCT:
             return new_df
 
-        cdef Py_ssize_t i, write_idx = 0
+        cdef Py_ssize_t i
         cdef str txt
         cdef RowC* src_rows = self.rows_c
-        cdef RowC* dst_rows = new_df.rows_c
         cdef list src_txt = self.text_list
         cdef list src_sep = self.text_sep_list
-
-        cdef list dst_txt = new_df.text_list
-        cdef list dst_sep = new_df.text_sep_list
-
         cdef list target_list = src_txt if field == FIELD_txt else src_sep
 
         for i in range(n):
-            txt = <str>target_list[i]
+            txt = <str>PyList_GET_ITEM(target_list, i)
             if txt and _str_all_match(txt, mode):
-                dst_rows[write_idx] = src_rows[i]
-                PyList_Append(dst_txt, src_txt[i])
-                PyList_Append(dst_sep, src_sep[i])
-                write_idx += 1
-
-        new_df.length = write_idx
+                new_df._push_row(
+                    &src_rows[i],
+                    <str>PyList_GET_ITEM(src_txt, i),
+                    <str>PyList_GET_ITEM(src_sep, i)
+                )
         return new_df
 
     cdef NDframe _df_is_charset(self, int field, bint is_chinese_mode):
@@ -1685,7 +1727,6 @@ cdef class NDframe:
             v = _get_field_val(&rows[i], field)
             if v > max_val: max_val = v
         return max_val
-
 
     cdef int _min_col(self, int field):
         """寻找最小值"""
@@ -1744,7 +1785,6 @@ cdef class NDframe:
             if txt and old_str in txt:
                 lst[i] = replace(txt, old_str, new_str)
 
-
     cdef void _replace_dual(self, int field, str old0, str new0, str old1, str new1):
         cdef Py_ssize_t n = self.length
         if n == 0:
@@ -1786,38 +1826,26 @@ cdef class NDframe:
         if n == 0:
             return
         cdef object sub = pattern.sub
-        cdef list txt_list = None
-        cdef list sep_list = None
-        if field == FIELD_txt:
-            txt_list = self.text_list
-            for i in range(n):
-                if txt_list[i]:
-                    txt_list[i] = sub(rewrite, txt_list[i])
-        elif field == FIELD_sep:
-            sep_list = self.text_sep_list
-            for i in range(n):
-                if sep_list[i]:
-                    sep_list[i] = sub(rewrite, sep_list[i])
-
+        cdef list target_list = self.text_list if field == FIELD_txt else self.text_sep_list
+        for i in range(n):
+            if target_list[i]:
+                target_list[i] = sub(rewrite, target_list[i])
 
     cdef NDframe _df_regex_extract(self, int field, object pattern):
         """正则提取（第一个捕获组）并返回新 NDframe"""
+        cdef NDframe new_df = NDframe(SBO_CAPACITY)
         cdef Py_ssize_t n = self.length
         if n == 0 or (field != FIELD_txt and field != FIELD_sep):
-            return NDframe(1)
+            return new_df
 
-        cdef NDframe new_df = NDframe(n)
-        cdef Py_ssize_t i, write_idx = 0
+        cdef Py_ssize_t i
         cdef str txt, g
         cdef object match, last_idx
         cdef object search = pattern.search
 
         cdef RowC* src_rows = self.rows_c
-        cdef RowC* dst_rows = new_df.rows_c
         cdef list src_txt = self.text_list
         cdef list src_sep = self.text_sep_list
-        cdef list dst_txt = new_df.text_list
-        cdef list dst_sep = new_df.text_sep_list
 
         cdef bint is_txt_field = (field == FIELD_txt)
         cdef list target_list = src_txt if is_txt_field else src_sep
@@ -1835,309 +1863,244 @@ cdef class NDframe:
             if last_idx is not None and last_idx >= 1:
                 g = match.group(1)
                 if g is not None:
-                    dst_rows[write_idx] = src_rows[i]
                     if is_txt_field:
-                        PyList_Append(dst_txt, g)
-                        PyList_Append(dst_sep, <str>PyList_GET_ITEM(src_sep, i))
+                        new_df._push_row(&src_rows[i], g, <str>PyList_GET_ITEM(src_sep, i))
                     else:
-                        PyList_Append(dst_txt, <str>PyList_GET_ITEM(src_txt, i))
-                        PyList_Append(dst_sep, g)
-                    write_idx += 1
+                        new_df._push_row(&src_rows[i], <str>PyList_GET_ITEM(src_txt, i), g)
 
-        new_df.length = write_idx
         return new_df
 
-
     # ========================================================
-    # 核心过滤功能
+    # 核心过滤功能 (全部 SBO 优先)
     # ========================================================
     cdef NDframe _df_regex(self, int field, object pattern):
         """根据正则过滤并返回新 DF"""
+        cdef NDframe new_df = NDframe(SBO_CAPACITY)
         cdef Py_ssize_t n = self.length
         if n == 0 or (field != FIELD_txt and field != FIELD_sep):
-            return NDframe(1)
+            return new_df
 
-        cdef NDframe new_df = NDframe(n)
-        cdef Py_ssize_t i, write_idx = 0
+        cdef Py_ssize_t i
         cdef str txt
         cdef object search_fn = pattern.search
-
         cdef RowC* src_rows = self.rows_c
-        cdef RowC* dst_rows = new_df.rows_c
         cdef list src_txt = self.text_list
         cdef list src_sep = self.text_sep_list
-        cdef list dst_txt = new_df.text_list
-        cdef list dst_sep = new_df.text_sep_list
-
         cdef list target_list = src_txt if field == FIELD_txt else src_sep
 
         for i in range(n):
             txt = <str>PyList_GET_ITEM(target_list, i)
             if txt and search_fn(txt) is not None:
-                dst_rows[write_idx] = src_rows[i]
-                PyList_Append(dst_txt, <str>PyList_GET_ITEM(src_txt, i))
-                PyList_Append(dst_sep, <str>PyList_GET_ITEM(src_sep, i))
-                write_idx += 1
+                new_df._push_row(
+                    &src_rows[i],
+                    <str>PyList_GET_ITEM(src_txt, i),
+                    <str>PyList_GET_ITEM(src_sep, i)
+                )
 
-        new_df.length = write_idx
         return new_df
 
-    cdef NDframe _df_regex_in_x0y0x1y1(self, int field, pattern, int x0, int y0, int x1, int y1):
+    cdef NDframe _df_regex_in_x0y0x1y1(self, int field, pattern,
+                                        Py_ssize_t x0, Py_ssize_t y0, Py_ssize_t x1, Py_ssize_t y1):
         """坐标与字符串混合过滤"""
+        cdef NDframe new_df = NDframe(SBO_CAPACITY)
         cdef Py_ssize_t n = self.length
-        cdef NDframe new_df = NDframe(n if n > 0 else 1)
-        if self.length == 0:
+        if n == 0:
             return new_df
 
-        cdef Py_ssize_t i, write_idx = 0
+        cdef Py_ssize_t i
         cdef str txt
         cdef object search_fn = pattern.search
-
         cdef RowC* src_rows = self.rows_c
-        cdef RowC* dst_rows = new_df.rows_c
         cdef list src_txt = self.text_list
         cdef list src_sep = self.text_sep_list
-
-        cdef list dst_txt = new_df.text_list
-        cdef list dst_sep = new_df.text_sep_list
-
         cdef list target_list = src_txt if field == FIELD_txt else src_sep
 
         for i in range(n):
             if (src_rows[i].x0 > x0 and src_rows[i].x1 < x1 and
                 src_rows[i].y0 > y0 and src_rows[i].y1 < y1):
-                txt = <str>target_list[i]
+                txt = <str>PyList_GET_ITEM(target_list, i)
                 if txt and search_fn(txt) is not None:
-                    dst_rows[write_idx] = src_rows[i]
-                    PyList_Append(dst_txt, src_txt[i])
-                    PyList_Append(dst_sep, src_sep[i])
-                    write_idx += 1
+                    new_df._push_row(
+                        &src_rows[i],
+                        <str>PyList_GET_ITEM(src_txt, i),
+                        <str>PyList_GET_ITEM(src_sep, i)
+                    )
 
-        new_df.length = write_idx
         return new_df
 
     # ========================================================
-    # 纯坐标过滤
+    # 纯坐标过滤 (SBO 优先)
     # ========================================================
-    cdef NDframe _in_bbox(self, int x0, int y0, int x1, int y1):
+    cdef NDframe _in_bbox(self, Py_ssize_t x0, Py_ssize_t y0, Py_ssize_t x1, Py_ssize_t y1):
+        cdef NDframe new_df = NDframe(SBO_CAPACITY)
         cdef Py_ssize_t n = self.length
-        cdef NDframe new_df = NDframe(n if n > 0 else 1)
-        if n == 0: return new_df
+        if n == 0:
+            return new_df
 
-        cdef Py_ssize_t i, write_idx = 0
+        cdef Py_ssize_t i
         cdef RowC* src_rows = self.rows_c
-        cdef RowC* dst_rows = new_df.rows_c
         cdef list src_txt = self.text_list
         cdef list src_sep = self.text_sep_list
-
-        cdef list dst_txt = new_df.text_list
-        cdef list dst_sep = new_df.text_sep_list
 
         for i in range(n):
             if (src_rows[i].x0 > x0 and src_rows[i].y0 > y0 and
                 src_rows[i].x1 < x1 and src_rows[i].y1 < y1):
-                dst_rows[write_idx] = src_rows[i]
-                PyList_Append(dst_txt, src_txt[i])
-                PyList_Append(dst_sep, src_sep[i])
-                write_idx += 1
+                new_df._push_row(
+                    &src_rows[i],
+                    <str>PyList_GET_ITEM(src_txt, i),
+                    <str>PyList_GET_ITEM(src_sep, i)
+                )
 
-        new_df.length = write_idx
         return new_df
 
-    cdef NDframe _in_x_range(self, int x0, int x1):
+    cdef NDframe _in_x_range(self, Py_ssize_t x0, Py_ssize_t x1):
         """返回 x 方向在范围内的行: x0 > bx0 && x1 < bx1"""
+        cdef NDframe new_df = NDframe(SBO_CAPACITY)
         cdef Py_ssize_t n = self.length
-        cdef NDframe new_df = NDframe(n if n > 0 else 1)
         if n == 0:
             return new_df
 
-        cdef Py_ssize_t i, write_idx = 0
+        cdef Py_ssize_t i
         cdef RowC* src_rows = self.rows_c
-        cdef RowC* dst_rows = new_df.rows_c
         cdef list src_txt = self.text_list
         cdef list src_sep = self.text_sep_list
-
-        cdef list dst_txt = new_df.text_list
-        cdef list dst_sep = new_df.text_sep_list
 
         for i in range(n):
             if src_rows[i].x0 > x0 and src_rows[i].x1 < x1:
-                dst_rows[write_idx] = src_rows[i]
-                PyList_Append(dst_txt, src_txt[i])
-                PyList_Append(dst_sep, src_sep[i])
-                write_idx += 1
-        new_df.length = write_idx
+                new_df._push_row(
+                    &src_rows[i],
+                    <str>PyList_GET_ITEM(src_txt, i),
+                    <str>PyList_GET_ITEM(src_sep, i)
+                )
         return new_df
 
-    cdef NDframe _in_y_range(self, int y0, int y1):
+    cdef NDframe _in_y_range(self, Py_ssize_t y0, Py_ssize_t y1):
         """返回 y 方向在范围内的行: y0 > by0 && y1 < by1"""
+        cdef NDframe new_df = NDframe(SBO_CAPACITY)
         cdef Py_ssize_t n = self.length
-        cdef NDframe new_df = NDframe(n if n > 0 else 1)
         if n == 0:
             return new_df
 
-        cdef Py_ssize_t i, write_idx = 0
+        cdef Py_ssize_t i
         cdef RowC* src_rows = self.rows_c
-        cdef RowC* dst_rows = new_df.rows_c
         cdef list src_txt = self.text_list
         cdef list src_sep = self.text_sep_list
 
-        cdef list dst_txt = new_df.text_list
-        cdef list dst_sep = new_df.text_sep_list
         for i in range(n):
             if src_rows[i].y0 > y0 and src_rows[i].y1 < y1:
-                dst_rows[write_idx] = src_rows[i]
-                PyList_Append(dst_txt, src_txt[i])
-                PyList_Append(dst_sep, src_sep[i])
-                write_idx += 1
-        new_df.length = write_idx
+                new_df._push_row(
+                    &src_rows[i],
+                    <str>PyList_GET_ITEM(src_txt, i),
+                    <str>PyList_GET_ITEM(src_sep, i)
+                )
         return new_df
 
-    cdef NDframe _greater_point(self, int x0_val, int y0_val):
+    cdef NDframe _greater_point(self, Py_ssize_t x0_val, Py_ssize_t y0_val):
         """返回左上角坐标均大于阈值的行: x0 > vx && y0 > vy"""
+        cdef NDframe new_df = NDframe(SBO_CAPACITY)
         cdef Py_ssize_t n = self.length
-        cdef NDframe new_df = NDframe(n if n > 0 else 1)
         if n == 0:
             return new_df
 
-        cdef Py_ssize_t i, write_idx = 0
+        cdef Py_ssize_t i
         cdef RowC* src_rows = self.rows_c
-        cdef RowC* dst_rows = new_df.rows_c
         cdef list src_txt = self.text_list
         cdef list src_sep = self.text_sep_list
-
-        cdef list dst_txt = new_df.text_list
-        cdef list dst_sep = new_df.text_sep_list
 
         for i in range(n):
             if src_rows[i].x0 > x0_val and src_rows[i].y0 > y0_val:
-                dst_rows[write_idx] = src_rows[i]
-                PyList_Append(dst_txt, src_txt[i])
-                PyList_Append(dst_sep, src_sep[i])
-                write_idx += 1
-        new_df.length = write_idx
+                new_df._push_row(
+                    &src_rows[i],
+                    <str>PyList_GET_ITEM(src_txt, i),
+                    <str>PyList_GET_ITEM(src_sep, i)
+                )
         return new_df
 
-    cdef NDframe _less_point(self, int x1_val, int y1_val):
+    cdef NDframe _less_point(self, Py_ssize_t x1_val, Py_ssize_t y1_val):
         """返回右下角坐标均小于阈值的行: x1 < vx && y1 < vy"""
+        cdef NDframe new_df = NDframe(SBO_CAPACITY)
         cdef Py_ssize_t n = self.length
-        cdef NDframe new_df = NDframe(n if n > 0 else 1)
         if n == 0:
             return new_df
 
-        cdef Py_ssize_t i, write_idx = 0
+        cdef Py_ssize_t i
         cdef RowC* src_rows = self.rows_c
-        cdef RowC* dst_rows = new_df.rows_c
         cdef list src_txt = self.text_list
         cdef list src_sep = self.text_sep_list
-
-        cdef list dst_txt = new_df.text_list
-        cdef list dst_sep = new_df.text_sep_list
 
         for i in range(n):
             if src_rows[i].x1 < x1_val and src_rows[i].y1 < y1_val:
-                dst_rows[write_idx] = src_rows[i]
-                PyList_Append(dst_txt, src_txt[i])
-                PyList_Append(dst_sep, src_sep[i])
-                write_idx += 1
-        new_df.length = write_idx
+                new_df._push_row(
+                    &src_rows[i],
+                    <str>PyList_GET_ITEM(src_txt, i),
+                    <str>PyList_GET_ITEM(src_sep, i)
+                )
         return new_df
 
     # ========================================================
-    # 单字段整数值过滤 (NumericAccessor 底层实现)
+    # 单字段整数值过滤 (NumericAccessor 底层实现, SBO 优先)
     # ========================================================
-    cdef NDframe _df_filter_by_int(self, int field, int arg1, int arg2, int op):
+    cdef NDframe _df_filter_by_int(self, int field, Py_ssize_t arg1, Py_ssize_t arg2, int op):
+        cdef NDframe new_df = NDframe(SBO_CAPACITY)
         cdef Py_ssize_t n = self.length
-        cdef NDframe new_df = NDframe(n if n > 0 else 1)
         if n == 0:
             return new_df
 
-        cdef Py_ssize_t i, write_idx = 0
+        cdef Py_ssize_t i
         cdef int val
         cdef RowC* src_rows = self.rows_c
-        cdef RowC* dst_rows = new_df.rows_c
         cdef list src_txt = self.text_list
         cdef list src_sep = self.text_sep_list
-
-        cdef list dst_txt = new_df.text_list
-        cdef list dst_sep = new_df.text_sep_list
 
         if op == OP_GREATER:
             for i in range(n):
                 val = _get_field_val(&src_rows[i], field)
                 if val > arg1:
-                    dst_rows[write_idx] = src_rows[i]
-                    PyList_Append(dst_txt, src_txt[i])
-                    PyList_Append(dst_sep, src_sep[i])
-                    write_idx += 1
+                    new_df._push_row(&src_rows[i], <str>PyList_GET_ITEM(src_txt, i), <str>PyList_GET_ITEM(src_sep, i))
         elif op == OP_LESS:
             for i in range(n):
                 val = _get_field_val(&src_rows[i], field)
                 if val < arg1:
-                    dst_rows[write_idx] = src_rows[i]
-                    PyList_Append(dst_txt, src_txt[i])
-                    PyList_Append(dst_sep, src_sep[i])
-                    write_idx += 1
+                    new_df._push_row(&src_rows[i], <str>PyList_GET_ITEM(src_txt, i), <str>PyList_GET_ITEM(src_sep, i))
         elif op == OP_BETWEEN:
             for i in range(n):
                 val = _get_field_val(&src_rows[i], field)
                 if val > arg1 and val < arg2:
-                    dst_rows[write_idx] = src_rows[i]
-                    PyList_Append(dst_txt, src_txt[i])
-                    PyList_Append(dst_sep, src_sep[i])
-                    write_idx += 1
-        new_df.length = write_idx
+                    new_df._push_row(&src_rows[i], <str>PyList_GET_ITEM(src_txt, i), <str>PyList_GET_ITEM(src_sep, i))
         return new_df
 
     # ========================================================
-    # 字符串长度过滤 (StringAccessor 底层实现)
+    # 字符串长度过滤 (StringAccessor 底层实现, SBO 优先)
     # ========================================================
-    cdef NDframe _df_strlen_cmp(self, int field, int th, int op):
+    cdef NDframe _df_strlen_cmp(self, int field, Py_ssize_t th, int op):
+        cdef NDframe new_df = NDframe(SBO_CAPACITY)
         cdef Py_ssize_t n = self.length
-        cdef NDframe new_df = NDframe(n if n > 0 else 1)
         if n == 0:
             return new_df
 
-        cdef Py_ssize_t i, write_idx = 0
-        cdef int ln
+        cdef Py_ssize_t i, ln
         cdef RowC* src_rows = self.rows_c
-        cdef RowC* dst_rows = new_df.rows_c
         cdef list src_txt = self.text_list
         cdef list src_sep = self.text_sep_list
-
-        cdef list dst_txt = new_df.text_list
-        cdef list dst_sep = new_df.text_sep_list
-
         cdef list target_list = src_txt if field == FIELD_txt else src_sep
 
         if op == OP_GREATER:
             for i in range(n):
-                ln = len(target_list[i])
+                ln = PyUnicode_GET_LENGTH(<str>PyList_GET_ITEM(target_list, i))
                 if ln > th:
-                    dst_rows[write_idx] = src_rows[i]
-                    PyList_Append(dst_txt, src_txt[i])
-                    PyList_Append(dst_sep, src_sep[i])
-                    write_idx += 1
+                    new_df._push_row(&src_rows[i], <str>PyList_GET_ITEM(src_txt, i), <str>PyList_GET_ITEM(src_sep, i))
         elif op == OP_LESS:
             for i in range(n):
-                ln = len(target_list[i])
+                ln = PyUnicode_GET_LENGTH(<str>PyList_GET_ITEM(target_list, i))
                 if ln < th:
-                    dst_rows[write_idx] = src_rows[i]
-                    PyList_Append(dst_txt, src_txt[i])
-                    PyList_Append(dst_sep, src_sep[i])
-                    write_idx += 1
+                    new_df._push_row(&src_rows[i], <str>PyList_GET_ITEM(src_txt, i), <str>PyList_GET_ITEM(src_sep, i))
         elif op == OP_EQUAL:
             for i in range(n):
-                ln = len(target_list[i])
+                ln = PyUnicode_GET_LENGTH(<str>PyList_GET_ITEM(target_list, i))
                 if ln == th:
-                    dst_rows[write_idx] = src_rows[i]
-                    PyList_Append(dst_txt, src_txt[i])
-                    PyList_Append(dst_sep, src_sep[i])
-                    write_idx += 1
+                    new_df._push_row(&src_rows[i], <str>PyList_GET_ITEM(src_txt, i), <str>PyList_GET_ITEM(src_sep, i))
         else:
             printf("ERROR: Invalid operation\n")
-            return new_df
-        new_df.length = write_idx
         return new_df
 
     @cython.nonecheck(False)
@@ -2155,71 +2118,63 @@ cdef class NDframe:
 
         if field == FIELD_txt:
             for i in range(n):
-                result[i] = PyLong_FromSsize_t(PyUnicode_GET_LENGTH(src_txt[i]))
+                result[i] = PyLong_FromSsize_t(PyUnicode_GET_LENGTH(<str>PyList_GET_ITEM(src_txt, i)))
         else:
             for i in range(n):
-                result[i] = PyLong_FromSsize_t(PyUnicode_GET_LENGTH(src_sep[i]))
+                result[i] = PyLong_FromSsize_t(PyUnicode_GET_LENGTH(<str>PyList_GET_ITEM(src_sep, i)))
         return result
 
     cdef NDframe _df_is_in(self, int field, object texts):
+        cdef NDframe new_df = NDframe(SBO_CAPACITY)
         cdef Py_ssize_t n = self.length
-        cdef NDframe new_df = NDframe(n if n > 0 else 1)
         if n == 0:
             return new_df
 
-        cdef set text_set = set(texts)
-        cdef Py_ssize_t i, write_idx = 0
+        cdef set text_set = texts if isinstance(texts, set) else set(texts)
+        if len(text_set) == 0:
+            return new_df
+
+        cdef Py_ssize_t i
         cdef RowC* src_rows = self.rows_c
-        cdef RowC* dst_rows = new_df.rows_c
         cdef list src_txt = self.text_list
         cdef list src_sep = self.text_sep_list
-
-        cdef list dst_txt = new_df.text_list
-        cdef list dst_sep = new_df.text_sep_list
-
         cdef list target_list = src_txt if field == FIELD_txt else src_sep
 
         for i in range(n):
-            if target_list[i] in text_set:
-                dst_rows[write_idx] = src_rows[i]
-                PyList_Append(dst_txt, src_txt[i])
-                PyList_Append(dst_sep, src_sep[i])
-                write_idx += 1
-
-        new_df.length = write_idx
+            if <str>PyList_GET_ITEM(target_list, i) in text_set:
+                new_df._push_row(
+                    &src_rows[i],
+                    <str>PyList_GET_ITEM(src_txt, i),
+                    <str>PyList_GET_ITEM(src_sep, i)
+                )
         return new_df
 
     cdef NDframe _df_not_in(self, int field, object texts):
         cdef Py_ssize_t n = self.length
         if n == 0 or (field != FIELD_txt and field != FIELD_sep):
-            return NDframe(1)
+            return NDframe(SBO_CAPACITY)
 
         cdef set text_set = texts if isinstance(texts, set) else set(texts)
         if len(text_set) == 0:
             return self.copy()
 
-        cdef NDframe new_df = NDframe(n)
-        cdef Py_ssize_t i, write_idx = 0
+        cdef NDframe new_df = NDframe(SBO_CAPACITY)
+        cdef Py_ssize_t i
         cdef str val
         cdef RowC* src_rows = self.rows_c
-        cdef RowC* dst_rows = new_df.rows_c
         cdef list src_txt = self.text_list
         cdef list src_sep = self.text_sep_list
-        cdef list dst_txt = new_df.text_list
-        cdef list dst_sep = new_df.text_sep_list
-
         cdef list target_list = src_txt if field == FIELD_txt else src_sep
 
         for i in range(n):
             val = <str>PyList_GET_ITEM(target_list, i)
             if val not in text_set:
-                dst_rows[write_idx] = src_rows[i]
-                PyList_Append(dst_txt, <str>PyList_GET_ITEM(src_txt, i))
-                PyList_Append(dst_sep, <str>PyList_GET_ITEM(src_sep, i))
-                write_idx += 1
-        new_df.length = write_idx
+                new_df._push_row(
+                    &src_rows[i],
+                    <str>PyList_GET_ITEM(src_txt, i),
+                    <str>PyList_GET_ITEM(src_sep, i)
+                )
         return new_df
-
 
     cdef bint _contains_any(self, int field, object texts):
         cdef Py_ssize_t i, n = self.length
@@ -2277,7 +2232,7 @@ cdef class NDframe:
                     sub_ok[p] = True
 
             for i in range(n):
-                txt = <str>text_list[i]
+                txt = <str>PyList_GET_ITEM(text_list, i)
                 if not txt:
                     continue
 
@@ -2331,55 +2286,40 @@ cdef class NDframe:
             free(sub_ok)
 
     # ========================================================
-    # 正则 + 字符串长度组合筛选 (cdef 实现)
+    # 正则 + 字符串长度组合筛选 (SBO 优先)
     # ========================================================
-    cdef NDframe _df_regex_strlen_cmp(self, int field, object pattern, int threshold, int op):
+    cdef NDframe _df_regex_strlen_cmp(self, int field, object pattern, Py_ssize_t threshold, int op):
         """正则匹配 && 字符串长度比较 -> 新 NDframe"""
+        cdef NDframe new_df = NDframe(SBO_CAPACITY)
         cdef Py_ssize_t n = self.length
         if n == 0 or (field != FIELD_txt and field != FIELD_sep):
-            return NDframe(1)
+            return new_df
 
-        cdef NDframe new_df = NDframe(n)
-        cdef Py_ssize_t i, write_idx = 0
+        cdef Py_ssize_t i
         cdef str txt
         cdef RowC* src_rows = self.rows_c
-        cdef RowC* dst_rows = new_df.rows_c
         cdef list src_txt = self.text_list
         cdef list src_sep = self.text_sep_list
-        cdef list dst_txt = new_df.text_list
-        cdef list dst_sep = new_df.text_sep_list
         cdef object search_fn = pattern.search
-
         cdef list target_list = src_txt if field == FIELD_txt else src_sep
 
         if op == OP_GREATER:
             for i in range(n):
                 txt = <str>PyList_GET_ITEM(target_list, i)
                 if PyUnicode_GET_LENGTH(txt) > threshold and search_fn(txt) is not None:
-                    dst_rows[write_idx] = src_rows[i]
-                    PyList_Append(dst_txt, <str>PyList_GET_ITEM(src_txt, i))
-                    PyList_Append(dst_sep, <str>PyList_GET_ITEM(src_sep, i))
-                    write_idx += 1
+                    new_df._push_row(&src_rows[i], <str>PyList_GET_ITEM(src_txt, i), <str>PyList_GET_ITEM(src_sep, i))
         elif op == OP_LESS:
             for i in range(n):
                 txt = <str>PyList_GET_ITEM(target_list, i)
                 if PyUnicode_GET_LENGTH(txt) < threshold and search_fn(txt) is not None:
-                    dst_rows[write_idx] = src_rows[i]
-                    PyList_Append(dst_txt, <str>PyList_GET_ITEM(src_txt, i))
-                    PyList_Append(dst_sep, <str>PyList_GET_ITEM(src_sep, i))
-                    write_idx += 1
+                    new_df._push_row(&src_rows[i], <str>PyList_GET_ITEM(src_txt, i), <str>PyList_GET_ITEM(src_sep, i))
         elif op == OP_EQUAL:
             for i in range(n):
                 txt = <str>PyList_GET_ITEM(target_list, i)
                 if PyUnicode_GET_LENGTH(txt) == threshold and search_fn(txt) is not None:
-                    dst_rows[write_idx] = src_rows[i]
-                    PyList_Append(dst_txt, <str>PyList_GET_ITEM(src_txt, i))
-                    PyList_Append(dst_sep, <str>PyList_GET_ITEM(src_sep, i))
-                    write_idx += 1
+                    new_df._push_row(&src_rows[i], <str>PyList_GET_ITEM(src_txt, i), <str>PyList_GET_ITEM(src_sep, i))
 
-        new_df.length = write_idx
         return new_df
-
 
     cdef void _replace_cross(self, int src_field, int dst_field, str old_str, str new_str) except *:
         """将 src_field 中 old_str 替换为 new_str，结果写入 dst_field（就地）"""
@@ -2387,23 +2327,15 @@ cdef class NDframe:
         if n == 0:
             return
 
-        cdef list src_list, dst_list
+        cdef list src_list = self.text_list if src_field == FIELD_txt else self.text_sep_list
+        cdef list dst_list = self.text_list if dst_field == FIELD_txt else self.text_sep_list
         cdef object replace_method = str.replace
-
-        if src_field == FIELD_txt:
-            src_list = self.text_list
-        else:
-            src_list = self.text_sep_list
-
-        if dst_field == FIELD_sep:
-            dst_list = self.text_sep_list
-        else:
-            dst_list = self.text_list
 
         for i in range(n):
             if src_list[i]:
                 dst_list[i] = replace_method(src_list[i], old_str, new_str)
-
+            elif src_field != dst_field:
+                dst_list[i] = ""
 
     cdef void _regex_replace_cross(self, int src_field, int dst_field, object pattern, str rewrite) except *:
         """将 src_field 中 pattern 替换为 rewrite，结果写入 dst_field（就地）"""
@@ -2411,36 +2343,56 @@ cdef class NDframe:
         if n == 0:
             return
 
-        cdef list src_list, dst_list
+        cdef list src_list = self.text_list if src_field == FIELD_txt else self.text_sep_list
+        cdef list dst_list = self.text_list if dst_field == FIELD_txt else self.text_sep_list
         cdef object sub = pattern.sub
-
-        if src_field == FIELD_txt:
-            src_list = self.text_list
-        else:
-            src_list = self.text_sep_list
-
-        if dst_field == FIELD_sep:
-            dst_list = self.text_sep_list
-        else:
-            dst_list = self.text_list
 
         for i in range(n):
             if src_list[i]:
                 dst_list[i] = sub(rewrite, src_list[i])
+            elif src_field != dst_field:
+                dst_list[i] = ""
 
     # ========================================================
-    # 排序
+    # 排序 (支持数值字段 C qsort 与文本字段稳定排序)
     # ========================================================
     cdef void _sort_col(self, int field_id, bint descending) except *:
-        """核心排序实现：按 int field_id 排序（就地）"""
+        """核心排序实现：按 field_id 排序（就地）"""
         cdef Py_ssize_t n = self.length
         if n < 2:
             return
-        if field_id < FIELD_idx or field_id > FIELD_flags:
+
+        cdef Py_ssize_t i, idx
+        cdef RowC* rows = self.rows_c
+        cdef RowC* temp_rows
+        cdef list temp_text, temp_sep
+        cdef list src_text = self.text_list
+        cdef list src_sep = self.text_sep_list
+        cdef list target_list, order
+
+        if field_id == FIELD_txt or field_id == FIELD_sep:
+            target_list = src_text if field_id == FIELD_txt else src_sep
+            order = sorted(range(n), key=target_list.__getitem__, reverse=descending)
+            temp_rows = <RowC*>malloc(<size_t>n * sizeof(RowC))
+            if not temp_rows:
+                raise MemoryError()
+            temp_text = [None] * n
+            temp_sep = [None] * n
+            try:
+                for i in range(n):
+                    idx = <Py_ssize_t>order[i]
+                    temp_rows[i] = rows[idx]
+                    temp_text[i] = src_text[idx]
+                    temp_sep[i] = src_sep[idx]
+                memcpy(rows, temp_rows, <size_t>n * sizeof(RowC))
+                self.text_list = temp_text
+                self.text_sep_list = temp_sep
+            finally:
+                free(temp_rows)
             return
 
-        cdef Py_ssize_t i
-        cdef RowC* rows = self.rows_c
+        if field_id < FIELD_idx or field_id > FIELD_flags:
+            return
 
         cdef SortPair* pairs = <SortPair*>malloc(<size_t>n * sizeof(SortPair))
         if not pairs:
@@ -2455,16 +2407,13 @@ cdef class NDframe:
         else:
             qsort(pairs, <size_t>n, sizeof(SortPair), _cmp_sort_asc)
 
-        cdef RowC* temp_rows = <RowC*>malloc(<size_t>n * sizeof(RowC))
+        temp_rows = <RowC*>malloc(<size_t>n * sizeof(RowC))
         if not temp_rows:
             free(pairs)
             raise MemoryError()
 
-        cdef list temp_text = [None] * n
-        cdef list temp_sep  = [None] * n
-        cdef list src_text = self.text_list
-        cdef list src_sep  = self.text_sep_list
-        cdef Py_ssize_t idx
+        temp_text = [None] * n
+        temp_sep = [None] * n
 
         try:
             for i in range(n):
@@ -2480,9 +2429,8 @@ cdef class NDframe:
             free(pairs)
             free(temp_rows)
 
-
     # ========================================================
-    # 就地算术操作 (对应 C++ sub/add)
+    # 就地算术操作
     # ========================================================
     cdef void _add_col(self, int field, int value) except *:
         """对该字段所有值加法"""
@@ -2495,7 +2443,6 @@ cdef class NDframe:
 
         for i in range(n):
             _add_field_value(&rows[i], field, value)
-
 
     cdef void _sub_col(self, int field, int value) except *:
         """对该字段所有值减法（不低于0）"""
@@ -2517,17 +2464,18 @@ cdef class NDframe:
     cdef NDframe _df_drop(self, Py_ssize_t index):
         """返回不含 index 行的新 NDframe"""
         cdef Py_ssize_t n = self.length
-        cdef NDframe new_df = NDframe(n if n > 0 else 1)
         if n == 0:
-            return new_df
+            return NDframe(SBO_CAPACITY)
 
+        cdef Py_ssize_t target_cap = n - 1 if (0 <= index < n) else n
+        cdef NDframe new_df = NDframe(target_cap if target_cap > 0 else SBO_CAPACITY)
         cdef Py_ssize_t i, write_idx = 0
         cdef RowC* src_rows = self.rows_c
         cdef RowC* dst_rows = new_df.rows_c
         cdef list src_txt = self.text_list
         cdef list src_sep = self.text_sep_list
-        cdef list new_text = [None] * n
-        cdef list new_sep = [None] * n
+        cdef list new_text = [None] * target_cap
+        cdef list new_sep = [None] * target_cap
 
         for i in range(n):
             if i != index:
@@ -2537,9 +2485,6 @@ cdef class NDframe:
                 write_idx += 1
 
         new_df.length = write_idx
-        if write_idx < n:
-            del new_text[write_idx:]
-            del new_sep[write_idx:]
         new_df.text_list = new_text
         new_df.text_sep_list = new_sep
         return new_df
@@ -2547,46 +2492,37 @@ cdef class NDframe:
     cdef NDframe _df_drops(self, object idx_set):
         """返回不含 idx_set 中索引的新 NDframe"""
         cdef Py_ssize_t n = self.length
-        cdef NDframe new_df = NDframe(n if n > 0 else 1)
         if n == 0:
-            return new_df
+            return NDframe(SBO_CAPACITY)
 
-        cdef set idx_set_c = set(idx_set)
-        cdef Py_ssize_t i, write_idx = 0
+        cdef set idx_set_c = idx_set if isinstance(idx_set, set) else set(idx_set)
+        if len(idx_set_c) == 0:
+            return self.copy()
+
+        cdef Py_ssize_t est = n - len(idx_set_c)
+        cdef NDframe new_df = NDframe(est if est > SBO_CAPACITY else SBO_CAPACITY)
+        cdef Py_ssize_t i
         cdef RowC* src_rows = self.rows_c
-        cdef RowC* dst_rows = new_df.rows_c
         cdef list src_txt = self.text_list
         cdef list src_sep = self.text_sep_list
-        cdef list new_text = [None] * n
-        cdef list new_sep = [None] * n
 
         for i in range(n):
             if i not in idx_set_c:
-                dst_rows[write_idx] = src_rows[i]
-                new_text[write_idx] = src_txt[i]
-                new_sep[write_idx]  = src_sep[i]
-                write_idx += 1
-
-        new_df.length = write_idx
-        if write_idx < n:
-            del new_text[write_idx:]
-            del new_sep[write_idx:]
-        new_df.text_list = new_text
-        new_df.text_sep_list = new_sep
+                new_df._push_row(
+                    &src_rows[i],
+                    <str>PyList_GET_ITEM(src_txt, i),
+                    <str>PyList_GET_ITEM(src_sep, i)
+                )
         return new_df
 
-
     # ========================================================
-    # 差集运算核心优化实现 (__sub__)
+    # 差集运算核心优化实现 (__sub__, SBO + 栈查表)
     # ========================================================
     cdef NDframe _sub_df(self, NDframe other):
-        """C 级别实现：从 self 中剔除 other 包含的行，返回新 NDframe"""
+        """C 级别实现：从 self 中剔除 other 包含的行（按 row.idx 匹配），返回新 NDframe"""
         cdef Py_ssize_t n = self.length
         cdef Py_ssize_t m = other.length
 
-        # ----------------------------------------------------
-        # 1. 业务写反防护：df_num - df 拦截
-        # ----------------------------------------------------
         if m > n:
             raise ValueError(
                 f"操作数顺序错误: 被减数行数({n}) < 减数行数({m})。"
@@ -2594,24 +2530,19 @@ cdef class NDframe:
             )
 
         if n == 0:
-            return NDframe(1)
+            return NDframe(SBO_CAPACITY)
         if m == 0:
             return self.copy()
 
-        cdef Py_ssize_t i, j, write_idx = 0
+        cdef Py_ssize_t est_cap = n - m if n > m else SBO_CAPACITY
+        cdef NDframe result = NDframe(est_cap if est_cap > SBO_CAPACITY else SBO_CAPACITY)
+
+        cdef Py_ssize_t i, j
         cdef RowC* src_rows = self.rows_c
         cdef RowC* other_rows = other.rows_c
         cdef list src_txt = self.text_list
         cdef list src_sep = self.text_sep_list
 
-        cdef NDframe result = NDframe(n)
-        cdef RowC* dst_rows = result.rows_c
-        cdef list dst_txt = [None] * n
-        cdef list dst_sep = [None] * n
-
-        # ----------------------------------------------------
-        # 2. 定向扫描规模较小的 other (m <= 5000) 提取极值
-        # ----------------------------------------------------
         cdef int other_min_id = other_rows[0].idx
         cdef int other_max_id = other_rows[0].idx
         cdef int oid
@@ -2625,13 +2556,8 @@ cdef class NDframe:
         cdef char* lookup_heap = NULL
         cdef set drop_set
 
-        # ----------------------------------------------------
-        # 3. 筛选主流程
-        # ----------------------------------------------------
-        # 常规业务场景：max_id < 16384，100% 走纯栈内存快速通道
         if other_min_id >= 0 and other_max_id < 16384:
             memset(lookup_stack, 0, (<size_t>other_max_id + 1) * sizeof(char))
-
             for j in range(m):
                 lookup_stack[other_rows[j].idx] = 1
 
@@ -2639,10 +2565,7 @@ cdef class NDframe:
                 cur_id = src_rows[i].idx
                 if cur_id >= 0 and cur_id <= other_max_id and lookup_stack[cur_id]:
                     continue
-                dst_rows[write_idx] = src_rows[i]
-                dst_txt[write_idx] = src_txt[i]
-                dst_sep[write_idx] = src_sep[i]
-                write_idx += 1
+                result._push_row(&src_rows[i], <str>PyList_GET_ITEM(src_txt, i), <str>PyList_GET_ITEM(src_sep, i))
 
         elif other_min_id >= 0 and other_max_id < 2000000:
             lookup_heap = <char*>malloc((<size_t>other_max_id + 1) * sizeof(char))
@@ -2657,10 +2580,7 @@ cdef class NDframe:
                     cur_id = src_rows[i].idx
                     if cur_id >= 0 and cur_id <= other_max_id and lookup_heap[cur_id]:
                         continue
-                    dst_rows[write_idx] = src_rows[i]
-                    dst_txt[write_idx] = src_txt[i]
-                    dst_sep[write_idx] = src_sep[i]
-                    write_idx += 1
+                    result._push_row(&src_rows[i], <str>PyList_GET_ITEM(src_txt, i), <str>PyList_GET_ITEM(src_sep, i))
             finally:
                 free(lookup_heap)
         else:
@@ -2669,82 +2589,51 @@ cdef class NDframe:
                 drop_set.add(other_rows[j].idx)
             for i in range(n):
                 if src_rows[i].idx not in drop_set:
-                    dst_rows[write_idx] = src_rows[i]
-                    dst_txt[write_idx] = src_txt[i]
-                    dst_sep[write_idx] = src_sep[i]
-                    write_idx += 1
+                    result._push_row(&src_rows[i], <str>PyList_GET_ITEM(src_txt, i), <str>PyList_GET_ITEM(src_sep, i))
 
-        # ----------------------------------------------------
-        # 4. 截断尾部多余容量
-        # ----------------------------------------------------
-        result.length = write_idx
-        if write_idx < n:
-            del dst_txt[write_idx:]
-            del dst_sep[write_idx:]
-        result.text_list = dst_txt
-        result.text_sep_list = dst_sep
         return result
-
 
     cdef NDframe _sub_indices(self, object indices):
         """兼容传入 int / list / set / tuple 的差集实现"""
         cdef Py_ssize_t n = self.length
         if n == 0:
-            return NDframe(1)
+            return NDframe(SBO_CAPACITY)
 
         cdef set drop_set
         if isinstance(indices, int):
-            drop_set = {<int>indices}
+            drop_set = {indices}
         else:
-            drop_set = set(indices)
+            drop_set = indices if isinstance(indices, set) else set(indices)
 
         if len(drop_set) == 0:
             return self.copy()
 
-        cdef Py_ssize_t i, write_idx = 0
+        cdef Py_ssize_t est_cap = n - len(drop_set)
+        cdef NDframe result = NDframe(est_cap if est_cap > SBO_CAPACITY else SBO_CAPACITY)
+        cdef Py_ssize_t i
         cdef RowC* src_rows = self.rows_c
         cdef list src_txt = self.text_list
         cdef list src_sep = self.text_sep_list
 
-        cdef NDframe result = NDframe(n)
-        cdef RowC* dst_rows = result.rows_c
-        cdef list dst_txt = [None] * n
-        cdef list dst_sep = [None] * n
-
         for i in range(n):
             if src_rows[i].idx not in drop_set:
-                dst_rows[write_idx] = src_rows[i]
-                dst_txt[write_idx] = src_txt[i]
-                dst_sep[write_idx] = src_sep[i]
-                write_idx += 1
+                result._push_row(&src_rows[i], <str>PyList_GET_ITEM(src_txt, i), <str>PyList_GET_ITEM(src_sep, i))
 
-        result.length = write_idx
-        if write_idx < n:
-            del dst_txt[write_idx:]
-            del dst_sep[write_idx:]
-        result.text_list = dst_txt
-        result.text_sep_list = dst_sep
         return result
 
     # ========================================================
-    # 交集运算核心实现 (__and__)
+    # 交集运算核心实现 (__and__, SBO + 栈查表 = 常见场景 0 堆分配)
     # ========================================================
     cdef NDframe _and_df(self, NDframe other):
         """C 级别实现：计算 self 与 other 的交集（按 row.idx 匹配）"""
         cdef Py_ssize_t n = self.length
         cdef Py_ssize_t m = other.length
 
-        # 1. 任意一方为空，交集必然为空，0 耗时立即退出
         if n == 0 or m == 0:
-            return NDframe(1)
+            return NDframe(SBO_CAPACITY)
 
-        # 2. 精确容量预分配：交集长度必然 <= min(n, m)
-        cdef Py_ssize_t alloc_cap = n if n < m else m
-        cdef NDframe result = NDframe(alloc_cap if alloc_cap > 0 else 1)
-        cdef RowC* dst_rows = result.rows_c
-        cdef list dst_txt = [None] * alloc_cap
-        cdef list dst_sep = [None] * alloc_cap
-        cdef Py_ssize_t write_idx = 0
+        # 交集常见于 df_raw & df_sub（1~5行），从 SBO 起步实现 0 malloc
+        cdef NDframe result = NDframe(SBO_CAPACITY)
 
         cdef RowC* src_rows = self.rows_c
         cdef RowC* other_rows = other.rows_c
@@ -2752,7 +2641,6 @@ cdef class NDframe:
         cdef list src_sep = self.text_sep_list
         cdef Py_ssize_t i, j
 
-        # 3. 扫描规模较小的 other (m <= 5000) 提取极值
         cdef int other_min_id = other_rows[0].idx
         cdef int other_max_id = other_rows[0].idx
         cdef int oid
@@ -2762,26 +2650,19 @@ cdef class NDframe:
             if oid > other_max_id: other_max_id = oid
 
         cdef int cur_id
-        # 栈上声明 16KB 查找表（0 堆分配，常驻 L1d Cache）
         cdef char lookup_stack[16384]
         cdef char* lookup_heap = NULL
         cdef set keep_set
 
-        # 4. 主筛选循环
-        # 常规业务场景：max_id < 16384，100% 走纯栈内存快速通道
         if other_min_id >= 0 and other_max_id < 16384:
             memset(lookup_stack, 0, (<size_t>other_max_id + 1) * sizeof(char))
-
             for j in range(m):
                 lookup_stack[other_rows[j].idx] = 1
 
             for i in range(n):
                 cur_id = src_rows[i].idx
                 if cur_id >= 0 and cur_id <= other_max_id and lookup_stack[cur_id]:
-                    dst_rows[write_idx] = src_rows[i]
-                    dst_txt[write_idx] = src_txt[i]
-                    dst_sep[write_idx] = src_sep[i]
-                    write_idx += 1
+                    result._push_row(&src_rows[i], <str>PyList_GET_ITEM(src_txt, i), <str>PyList_GET_ITEM(src_sep, i))
 
         elif other_min_id >= 0 and other_max_id < 2000000:
             lookup_heap = <char*>malloc((<size_t>other_max_id + 1) * sizeof(char))
@@ -2795,76 +2676,46 @@ cdef class NDframe:
                 for i in range(n):
                     cur_id = src_rows[i].idx
                     if cur_id >= 0 and cur_id <= other_max_id and lookup_heap[cur_id]:
-                        dst_rows[write_idx] = src_rows[i]
-                        dst_txt[write_idx] = src_txt[i]
-                        dst_sep[write_idx] = src_sep[i]
-                        write_idx += 1
+                        result._push_row(&src_rows[i], <str>PyList_GET_ITEM(src_txt, i), <str>PyList_GET_ITEM(src_sep, i))
             finally:
                 free(lookup_heap)
         else:
-            # 异常负数索引回退至 Python set
             keep_set = set()
             for j in range(m):
                 keep_set.add(other_rows[j].idx)
 
             for i in range(n):
                 if src_rows[i].idx in keep_set:
-                    dst_rows[write_idx] = src_rows[i]
-                    dst_txt[write_idx] = src_txt[i]
-                    dst_sep[write_idx] = src_sep[i]
-                    write_idx += 1
+                    result._push_row(&src_rows[i], <str>PyList_GET_ITEM(src_txt, i), <str>PyList_GET_ITEM(src_sep, i))
 
-        # 5. 截断尾部多余容量
-        result.length = write_idx
-        if write_idx < alloc_cap:
-            del dst_txt[write_idx:]
-            del dst_sep[write_idx:]
-        result.text_list = dst_txt
-        result.text_sep_list = dst_sep
         return result
 
     cdef NDframe _and_indices(self, object indices):
         """兼容传入 int / list / set / tuple 的交集提取"""
         cdef Py_ssize_t n = self.length
         if n == 0:
-            return NDframe(1)
+            return NDframe(SBO_CAPACITY)
 
         cdef set keep_set
         if isinstance(indices, int):
-            keep_set = {<int>indices}
+            keep_set = {indices}
         else:
-            keep_set = set(indices)
+            keep_set = indices if isinstance(indices, set) else set(indices)
 
         if len(keep_set) == 0:
-            return NDframe(1)
+            return NDframe(SBO_CAPACITY)
 
-        cdef Py_ssize_t alloc_cap = n if n < len(keep_set) else len(keep_set)
-        if alloc_cap < 1: alloc_cap = 1
-
-        cdef NDframe result = NDframe(alloc_cap)
+        cdef NDframe result = NDframe(SBO_CAPACITY)
         cdef RowC* src_rows = self.rows_c
-        cdef RowC* dst_rows = result.rows_c
         cdef list src_txt = self.text_list
         cdef list src_sep = self.text_sep_list
-        cdef list dst_txt = [None] * alloc_cap
-        cdef list dst_sep = [None] * alloc_cap
-        cdef Py_ssize_t i, write_idx = 0
+        cdef Py_ssize_t i
 
         for i in range(n):
             if src_rows[i].idx in keep_set:
-                dst_rows[write_idx] = src_rows[i]
-                dst_txt[write_idx] = src_txt[i]
-                dst_sep[write_idx] = src_sep[i]
-                write_idx += 1
+                result._push_row(&src_rows[i], <str>PyList_GET_ITEM(src_txt, i), <str>PyList_GET_ITEM(src_sep, i))
 
-        result.length = write_idx
-        if write_idx < alloc_cap:
-            del dst_txt[write_idx:]
-            del dst_sep[write_idx:]
-        result.text_list = dst_txt
-        result.text_sep_list = dst_sep
         return result
-
 
     cdef void _apply_if_greater_add(self, int cond_id, int target_id, int threshold, int offset) except *:
         cdef Py_ssize_t i, n = self.length
@@ -2918,13 +2769,12 @@ cdef class NDframe:
                 rows[i].y0 += offset
                 rows[i].y1 += offset
 
-
     cdef list _col_values(self, int field):
         """返回该字段所有值的列表"""
         cdef Py_ssize_t n = self.length
         cdef Py_ssize_t i
         cdef RowC* rows = self.rows_c
-        cdef list result = None
+        cdef list result
         if field == FIELD_txt:
             return self.text_list[:]
         elif field == FIELD_sep:
@@ -2934,7 +2784,6 @@ cdef class NDframe:
             for i in range(n):
                 result[i] = _get_field_val(&rows[i], field)
             return result
-
 
     # ========================================================
     # 就地正则删除
@@ -2952,7 +2801,7 @@ cdef class NDframe:
 
         if field == FIELD_txt:
             for read_idx in range(n):
-                txt = txt_list[read_idx]
+                txt = <str>PyList_GET_ITEM(txt_list, read_idx)
                 if not (txt and search_fn(txt) is not None):
                     if read_idx != write_idx:
                         rows[write_idx] = rows[read_idx]
@@ -2961,7 +2810,7 @@ cdef class NDframe:
                     write_idx += 1
         else:
             for read_idx in range(n):
-                txt = sep_list[read_idx]
+                txt = <str>PyList_GET_ITEM(sep_list, read_idx)
                 if not (txt and search_fn(txt) is not None):
                     if read_idx != write_idx:
                         rows[write_idx] = rows[read_idx]
@@ -2996,7 +2845,8 @@ cdef class NDframe:
                 res.append(i)
         return res
 
-    cdef list _idx_regex_in_bbox(self, int field, object pattern, int x0, int y0, int x1, int y1):
+    cdef list _idx_regex_in_bbox(self, int field, object pattern,
+                                 Py_ssize_t x0, Py_ssize_t y0, Py_ssize_t x1, Py_ssize_t y1):
         cdef Py_ssize_t n = self.length
         if n == 0:
             return []
@@ -3006,26 +2856,24 @@ cdef class NDframe:
         cdef str txt
         cdef object search_fn = pattern.search
         cdef RowC* rows = self.rows_c
-
         cdef list target_list = self.text_list if field == FIELD_txt else self.text_sep_list
 
         for i in range(n):
             if (rows[i].y0 > y0 and rows[i].y1 < y1 and
                 rows[i].x0 > x0 and rows[i].x1 < x1):
-                txt = <str>target_list[i]
+                txt = <str>PyList_GET_ITEM(target_list, i)
                 if txt and search_fn(txt) is not None:
                     res.append(i)
 
         return res
 
-    cdef list _idx_strlen_cmp(self, int field, int n, int op):
+    cdef list _idx_strlen_cmp(self, int field, Py_ssize_t n, int op):
         cdef Py_ssize_t length = self.length
         if length == 0:
             return []
 
         cdef list res = []
         cdef Py_ssize_t i
-
         cdef list target_list = self.text_list if field == FIELD_txt else self.text_sep_list
 
         if op == OP_GREATER:
@@ -3042,7 +2890,7 @@ cdef class NDframe:
                     res.append(i)
         return res
 
-    cdef list _idx_regex_strlen_cmp(self, int field, object pattern, int n, int op):
+    cdef list _idx_regex_strlen_cmp(self, int field, object pattern, Py_ssize_t n, int op):
         cdef Py_ssize_t length = self.length
         if length == 0:
             return []
@@ -3051,7 +2899,6 @@ cdef class NDframe:
         cdef Py_ssize_t i
         cdef str txt
         cdef object search_fn = pattern.search
-
         cdef list target_list = self.text_list if field == FIELD_txt else self.text_sep_list
 
         if op == OP_GREATER:
@@ -3071,7 +2918,7 @@ cdef class NDframe:
                     res.append(i)
         return res
 
-    cdef list _idx_filter_by_int(self, int field, int arg1, int arg2, int op):
+    cdef list _idx_filter_by_int(self, int field, Py_ssize_t arg1, Py_ssize_t arg2, int op):
         cdef Py_ssize_t length = self.length
         cdef list res = []
         cdef Py_ssize_t i
@@ -3097,7 +2944,6 @@ cdef class NDframe:
                     res.append(i)
         return res
 
-
     # ========================================================
     # 删除 / 合并 (cdef 核心实现)
     # ========================================================
@@ -3110,14 +2956,14 @@ cdef class NDframe:
         cdef Py_ssize_t move_count = n - index - 1
         cdef RowC* rows = self.rows_c
         if move_count > 0:
-            memmove(&rows[index], &rows[index + 1], move_count * sizeof(RowC))
+            memmove(&rows[index], &rows[index + 1], <size_t>move_count * sizeof(RowC))
 
         self.text_list.pop(index)
         self.text_sep_list.pop(index)
         self.length = n - 1
         return self
 
-    cdef NDframe _drop_in_bbox(self, int x0, int y0, int x1, int y1):
+    cdef NDframe _drop_in_bbox(self, Py_ssize_t x0, Py_ssize_t y0, Py_ssize_t x1, Py_ssize_t y1):
         """删除边界框内的行（就地），返回 self"""
         cdef Py_ssize_t n = self.length
         if n == 0:
@@ -3145,19 +2991,16 @@ cdef class NDframe:
         self.length = write_idx
         return self
 
-    cdef NDframe _merge_line(self, int width_threshold, int height_threshold, str sep=""):
-        """cdef 实现：合并满足相邻条件的行，返回新 NDframe"""
+    cdef NDframe _merge_line(self, Py_ssize_t width_threshold, Py_ssize_t height_threshold, str sep=""):
+        """cdef 实现：合并满足相邻条件的行，返回新 NDframe (SBO 优先)"""
         cdef Py_ssize_t n = self.length
+        cdef NDframe result = NDframe(SBO_CAPACITY)
         if n == 0:
-            return NDframe(1)
+            return result
 
-        cdef NDframe result = NDframe(n)
         cdef RowC* src_rows = self.rows_c
-        cdef RowC* dst_rows = result.rows_c
         cdef list src_txt = self.text_list
         cdef list src_sep = self.text_sep_list
-        cdef list dst_txt = [None] * n
-        cdef list dst_sep = [None] * n
 
         cdef Py_ssize_t i = 0
         cdef Py_ssize_t write_idx = 0
@@ -3167,7 +3010,7 @@ cdef class NDframe:
         cdef list merged_text_parts
         cdef list merged_sep_parts
         cdef RowC row
-        cdef str part_txt, part_sep
+        cdef str merged_text, merged_sep
 
         while i < n:
             min_x0 = src_rows[i].x0
@@ -3176,8 +3019,8 @@ cdef class NDframe:
             max_y1 = src_rows[i].y1
             max_height = src_rows[i].height
 
-            merged_text_parts = [src_txt[i]]
-            merged_sep_parts = [src_sep[i]]
+            merged_text_parts = [<str>PyList_GET_ITEM(src_txt, i)]
+            merged_sep_parts = [<str>PyList_GET_ITEM(src_sep, i)]
             curr = i
 
             while curr + 1 < n:
@@ -3196,14 +3039,18 @@ cdef class NDframe:
                     if src_rows[curr + 1].height > max_height:
                         max_height = src_rows[curr + 1].height
 
-                    merged_text_parts.append(src_txt[curr + 1])
-                    merged_sep_parts.append(src_sep[curr + 1])
+                    PyList_Append(merged_text_parts, <str>PyList_GET_ITEM(src_txt, curr + 1))
+                    PyList_Append(merged_sep_parts, <str>PyList_GET_ITEM(src_sep, curr + 1))
                     curr += 1
                 else:
                     break
 
-            merged_text = sep.join(merged_text_parts)
-            merged_sep = sep.join(merged_sep_parts)
+            if curr == i:
+                merged_text = <str>PyList_GET_ITEM(src_txt, i)
+                merged_sep = <str>PyList_GET_ITEM(src_sep, i)
+            else:
+                merged_text = sep.join(merged_text_parts)
+                merged_sep = sep.join(merged_sep_parts)
 
             new_width = max_x1 - min_x0
             new_height = max_y1 - min_y0
@@ -3220,19 +3067,10 @@ cdef class NDframe:
             row.page = src_rows[i].page
             row.flags = src_rows[i].flags
 
-            dst_rows[write_idx] = row
-            dst_txt[write_idx] = merged_text
-            dst_sep[write_idx] = merged_sep
+            result._push_row(&row, merged_text, merged_sep)
             write_idx += 1
-
             i = curr + 1
 
-        result.length = write_idx
-        if write_idx < n:
-            del dst_txt[write_idx:]
-            del dst_sep[write_idx:]
-        result.text_list = dst_txt
-        result.text_sep_list = dst_sep
         return result
 
     cdef list _diff_col(self, int field):
@@ -3257,7 +3095,6 @@ cdef class NDframe:
         res[0] = None
         return res
 
-
     cdef double _var_col(self, int field, int ddof):
         """C 级别的方差计算实现（两趟遍历算法确保数值稳定）"""
         cdef Py_ssize_t n = self.length
@@ -3280,12 +3117,10 @@ cdef class NDframe:
 
         return sum_sq / (n - ddof)
 
-
     cdef double _std_col(self, int field, int ddof):
         """C 级别的标准差实现"""
         cdef double variance = self._var_col(field, ddof)
         return sqrt(variance)
-
 
     def centroid(self):
         """
@@ -3308,7 +3143,6 @@ cdef class NDframe:
 
         cdef double inv_n = 1.0 / <double>n
         return (sum_x * inv_n, sum_y * inv_n)
-
 
     def centroid_line(self, n):
         """
@@ -3338,7 +3172,7 @@ cdef class NDframe:
 
         cdef RowC* rows = self.rows_c
         cdef dict freq = {}
-        cdef int val
+        cdef int val, cnt
         cdef Py_ssize_t i
 
         for i in range(n):
@@ -3356,35 +3190,31 @@ cdef class NDframe:
     cdef tuple _mode_height(self):
         """
         专门针对 Height 字段的极致优化：
-        利用业务先验 (10 <= height <= 250)，使用 C 数组替代 Python Dict 进行桶排序统计。
-        复杂度：时间 O(N)，空间 O(1) (仅占用栈上几十字节内存)。
+        利用业务先验 (10 <= height <= 250)，使用 C 栈数组桶统计；
+        若遇到越界值则自动回退到 _mode_col 确保 100% 精确。
         """
-        if self.length == 0:
+        cdef Py_ssize_t n = self.length
+        if n == 0:
             return (0, 0)
 
-        # 业务规定高度在 10~250 之间，分配 256 个桶足以防备任何极端越界的脏数据
         cdef int freq[256]
-        cdef int i, h
+        cdef Py_ssize_t i
+        cdef int h, k
+        memset(freq, 0, sizeof(freq))
 
-        for i in range(256):
-            freq[i] = 0
-
-        for i in range(self.length):
+        for i in range(n):
             h = self.rows_c[i].height
             if 10 <= h <= 250:
                 freq[h] += 1
+            else:
+                return self._mode_col(FIELD_height)
 
         cdef int max_count = 0
         cdef int mode_val = 0
-
-        # 从 10 遍历到 250。
-        # 注意：这里使用 freq[i] > max_count (严格大于)。
-        # 因为 i 是从小到大遍历的，如果出现相同最大频率，后遍历的值无法替换前面的值，
-        # 自动满足了“若多个众数并存，返回其中最小的那个值”的业务要求。
-        for i in range(10, 251):
-            if freq[i] > max_count:
-                max_count = freq[i]
-                mode_val = i
+        for k in range(10, 251):
+            if freq[k] > max_count:
+                max_count = freq[k]
+                mode_val = k
 
         return (mode_val, max_count)
 
@@ -3392,12 +3222,12 @@ cdef class NDframe:
     # 全局坐标 IDX 提取系列
     # ========================================================
     def idx_in_bbox(self, Py_ssize_t x0, Py_ssize_t y0, Py_ssize_t x1, Py_ssize_t y1, /):
-        if x0 > x1 or y0 > y1:
-            raise ValueError("Invalid x0 y0 x1 y1 values")
         if x0 < 0: x0 = 0
         if x1 < 0: x1 = 0
         if y0 < 0: y0 = 0
         if y1 < 0: y1 = 0
+        if x0 > x1 or y0 > y1:
+            raise ValueError("Invalid x0 y0 x1 y1 values")
 
         cdef Py_ssize_t n = self.length
         if n == 0:
@@ -3413,10 +3243,10 @@ cdef class NDframe:
         return res
 
     def idx_in_x0x1(self, Py_ssize_t x0, Py_ssize_t x1, /):
-        if x0 > x1:
-            raise ValueError("Invalid x0 and x1 values")
         if x0 < 0: x0 = 0
         if x1 < 0: x1 = 0
+        if x0 > x1:
+            raise ValueError("Invalid x0 and x1 values")
 
         cdef Py_ssize_t n = self.length
         if n == 0:
@@ -3431,10 +3261,10 @@ cdef class NDframe:
         return res
 
     def idx_in_y0y1(self, Py_ssize_t y0, Py_ssize_t y1, /):
-        if y0 > y1:
-            raise ValueError("Invalid y0 or y1")
         if y0 < 0: y0 = 0
         if y1 < 0: y1 = 0
+        if y0 > y1:
+            raise ValueError("Invalid y0 or y1")
 
         cdef Py_ssize_t n = self.length
         if n == 0:
@@ -3454,15 +3284,15 @@ cdef class NDframe:
     @cython.always_allow_keywords(False)
     def df_from_idx(self, object indices not None):
         """
-        根据给定的索引列表（或集合），极速生成一个新的 NDframe。
+        根据给定的行位置索引列表（或集合/迭代器），极速生成一个新的 NDframe。
         支持无序或重复索引。
         """
-        if len(indices) == 0:
-            return NDframe(1)
-
-        cdef list idx_list = list(indices)
+        cdef list idx_list = indices if type(indices) is list else list(indices)
         cdef Py_ssize_t n_idx = len(idx_list)
-        cdef NDframe new_df = NDframe(n_idx if n_idx > 0 else 1)
+        if n_idx == 0:
+            return NDframe(SBO_CAPACITY)
+
+        cdef NDframe new_df = NDframe(n_idx)
 
         cdef RowC* src_rows = self.rows_c
         cdef RowC* dst_rows = new_df.rows_c
@@ -3475,7 +3305,7 @@ cdef class NDframe:
         cdef Py_ssize_t n_self = self.length
 
         for i in range(n_idx):
-            target = <Py_ssize_t>int(idx_list[i])
+            target = idx_list[i]
             if target < 0 or target >= n_self:
                 raise IndexError(f"Index {target} out of range [0, {n_self})")
             dst_rows[i] = src_rows[target]
@@ -3492,7 +3322,10 @@ cdef class NDframe:
         if not indices:
             return self
 
-        cdef set idx_set = set(indices)
+        cdef set idx_set = indices if isinstance(indices, set) else set(indices)
+        if len(idx_set) == 0:
+            return self
+
         cdef Py_ssize_t read_idx = 0
         cdef Py_ssize_t write_idx = 0
         cdef Py_ssize_t n = self.length
@@ -3515,11 +3348,10 @@ cdef class NDframe:
         self.length = write_idx
         return self
 
-
     # ========================================================
     # 纯坐标过滤 — 带参数校验的 def 包装
     # ========================================================
-    def filter_in_bbox(self, Py_ssize_t x0, Py_ssize_t y0, Py_ssize_t x1, Py_ssize_t y1,/):
+    def filter_in_bbox(self, Py_ssize_t x0, Py_ssize_t y0, Py_ssize_t x1, Py_ssize_t y1, /):
         if x0 < 0: x0 = 0
         if x1 < 0: x1 = 0
         if y0 < 0: y0 = 0
@@ -3529,26 +3361,26 @@ cdef class NDframe:
             raise ValueError(f"def filter_in_bbox invalid boundary: x0({x0})>x1({x1}) or y0({y0})>y1({y1})")
         return self._in_bbox(x0, y0, x1, y1)
 
-    def filter_in_x0x1(self, Py_ssize_t x0, Py_ssize_t x1,/):
+    def filter_in_x0x1(self, Py_ssize_t x0, Py_ssize_t x1, /):
         if x0 < 0: x0 = 0
         if x1 < 0: x1 = 0
         if x0 > x1:
             raise ValueError(f"x0({x0}) > x1({x1})")
         return self._in_x_range(x0, x1)
 
-    def filter_in_y0y1(self, Py_ssize_t y0, Py_ssize_t y1,/):
+    def filter_in_y0y1(self, Py_ssize_t y0, Py_ssize_t y1, /):
         if y0 < 0: y0 = 0
         if y1 < 0: y1 = 0
         if y0 > y1:
             raise ValueError(f"y0({y0}) > y1({y1})")
         return self._in_y_range(y0, y1)
 
-    def filter_greater_point(self, Py_ssize_t x0, Py_ssize_t y0,/):
+    def filter_greater_point(self, Py_ssize_t x0, Py_ssize_t y0, /):
         if x0 < 0: x0 = 0
         if y0 < 0: y0 = 0
         return self._greater_point(x0, y0)
 
-    def filter_less_point(self, Py_ssize_t x1, Py_ssize_t y1,/):
+    def filter_less_point(self, Py_ssize_t x1, Py_ssize_t y1, /):
         if x1 < 0: x1 = 0
         if y1 < 0: y1 = 0
         return self._less_point(x1, y1)
@@ -3646,6 +3478,7 @@ cdef class NDframe:
 
     @cython.always_allow_keywords(False)
     def apply_if_less_add(self, str cond_field, str target_field, int threshold, int offset):
+        """如果 cond_field < threshold，则 target_field += offset（就地），返回原 df"""
         cdef int cond_id = self._str_to_field_id(cond_field)
         cdef int target_id = self._str_to_field_id(target_field)
         if cond_id < 0 or target_id < 0 or cond_id >= FIELD_txt or target_id >= FIELD_txt:
@@ -3687,7 +3520,7 @@ cdef class NDframe:
             raise IndexError(f"Index {index} out of range [0, {self.length})")
         return self._drop(index)
 
-    def drop_in_bbox(self, Py_ssize_t x0, Py_ssize_t y0, Py_ssize_t x1, Py_ssize_t y1,/):
+    def drop_in_bbox(self, Py_ssize_t x0, Py_ssize_t y0, Py_ssize_t x1, Py_ssize_t y1, /):
         if x0 < 0: x0 = 0
         if x1 < 0: x1 = 0
         if y0 < 0: y0 = 0
@@ -3718,13 +3551,12 @@ cdef class NDframe:
             raise ValueError(f"idx_low({idx_low}) must be <= idx_hight({idx_hight})")
         return self._df_filter_by_int(FIELD_idx, idx_low, idx_hight, OP_BETWEEN)
 
-
     # ========================================================
-    # 1. 核心内联插值计算引擎（txt / sep 共享，0 冗余）
+    # 核心内联插值计算引擎（txt / sep 共享）
     # ========================================================
     cdef inline void _append_matched_coords(self, RowC* row, str txt, Py_ssize_t txt_len,
-                                           str a, Py_ssize_t a_len, list res,
-                                           int x0, int x1, bint check_x):
+                                            str a, Py_ssize_t a_len, list res,
+                                            Py_ssize_t x0, Py_ssize_t x1, bint check_x):
         if txt_len == a_len:
             if not check_x or (row.x0 >= x0 and row.x1 <= x1):
                 res.append((row.x0, row.y0, row.x1, row.y1))
@@ -3788,7 +3620,6 @@ cdef class NDframe:
 
             start_search = pos + a_len
 
-
     cdef list _search_coords_all(self, list src, str a):
         cdef Py_ssize_t n = self.length
         if n == 0 or not a: return []
@@ -3805,7 +3636,7 @@ cdef class NDframe:
             self._append_matched_coords(&rows[i], txt, txt_len, a, a_len, res, 0, 0, False)
         return res
 
-    cdef list _search_coords_y(self, list src, str a, int y0, int y1):
+    cdef list _search_coords_y(self, list src, str a, Py_ssize_t y0, Py_ssize_t y1):
         cdef Py_ssize_t n = self.length
         if n == 0 or not a: return []
         cdef RowC* rows = self.rows_c
@@ -3825,7 +3656,7 @@ cdef class NDframe:
             self._append_matched_coords(row, txt, txt_len, a, a_len, res, 0, 0, False)
         return res
 
-    cdef list _search_coords_x(self, list src, str a, int x0, int x1):
+    cdef list _search_coords_x(self, list src, str a, Py_ssize_t x0, Py_ssize_t x1):
         cdef Py_ssize_t n = self.length
         if n == 0 or not a: return []
         cdef RowC* rows = self.rows_c
@@ -3845,7 +3676,8 @@ cdef class NDframe:
             self._append_matched_coords(row, txt, txt_len, a, a_len, res, x0, x1, True)
         return res
 
-    cdef list _search_coords_bbox(self, list src, str a, int x0, int y0, int x1, int y1):
+    cdef list _search_coords_bbox(self, list src, str a,
+                                  Py_ssize_t x0, Py_ssize_t y0, Py_ssize_t x1, Py_ssize_t y1):
         cdef Py_ssize_t n = self.length
         if n == 0 or not a: return []
         cdef RowC* rows = self.rows_c
@@ -3866,7 +3698,7 @@ cdef class NDframe:
         return res
 
     # ========================================================
-    # 3. get_sep_coords 系列公共 API (针对 text_sep_list)
+    # get_sep_coords / get_txt_coords 公共 API
     # ========================================================
     @cython.always_allow_keywords(False)
     def get_sep_coords(self, str a not None):
